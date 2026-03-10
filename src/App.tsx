@@ -1,0 +1,2506 @@
+import React, { useState, useMemo } from 'react';
+import { 
+  PlusCircle, 
+  MinusCircle, 
+  Wallet, 
+  TrendingUp, 
+  TrendingDown, 
+  HandCoins, 
+  Users, 
+  History,
+  X,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Calendar,
+  DollarSign,
+  Menu,
+  FileText,
+  AlertCircle,
+  CreditCard,
+  Search,
+  Calculator,
+  CheckCircle
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { format, isSameDay, parseISO } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+import { Transaction, TransactionType, Debt } from './types';
+
+function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export default function App() {
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [initialBalance, setInitialBalance] = useState(0);
+  const [initialLoanBalance, setInitialLoanBalance] = useState(0);
+  const [isInitialBalanceModalOpen, setIsInitialBalanceModalOpen] = useState(false);
+  const [isInitialLoanBalanceModalOpen, setIsInitialLoanBalanceModalOpen] = useState(false);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'calculator'>('dashboard');
+  const [debts, setDebts] = useState<Debt[]>([]);
+  const [isDebtModalOpen, setIsDebtModalOpen] = useState(false);
+  const [debtRecurrence, setDebtRecurrence] = useState('0');
+  const [selectedDebtId, setSelectedDebtId] = useState<string | null>(null);
+  const [debtMonthFilter, setDebtMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
+  const [selectedPerson, setSelectedPerson] = useState<string | null>(null);
+  const [modalType, setModalType] = useState<TransactionType | null>(null);
+  
+  // Report state
+  const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | null>(null);
+  const [reportYear, setReportYear] = useState<string | null>(null);
+  const [reportMonth, setReportMonth] = useState<string | null>(null);
+  const [reportSearch, setReportSearch] = useState('');
+  
+  // Filter state
+  const [filterType, setFilterType] = useState<TransactionType | 'all'>('all');
+  const [filterCategory, setFilterCategory] = useState<string>('all');
+  const [filterDate, setFilterDate] = useState<string>('');
+  const [filterMonth, setFilterMonth] = useState<string>('all');
+  const [filterYear, setFilterYear] = useState<string>('all');
+  
+  // Calculator state
+  const [calcPrincipal, setCalcPrincipal] = useState('');
+  const [calcMonths, setCalcMonths] = useState('');
+  const [calcRate, setCalcRate] = useState('');
+  const [calcInstallment, setCalcInstallment] = useState('');
+  const [calcResult, setCalcResult] = useState<{
+    totalPaid: number;
+    totalInterest: number;
+    installment: number;
+    months: number;
+    principal: number;
+    rate: number;
+  } | null>(null);
+
+  // Form state
+  const [description, setDescription] = useState('');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [category, setCategory] = useState('');
+  const [subCategory, setSubCategory] = useState('');
+  const [personName, setPersonName] = useState('');
+  const [interestAmount, setInterestAmount] = useState('');
+  const [totalToReceive, setTotalToReceive] = useState('');
+  const [isInstallment, setIsInstallment] = useState(false);
+  const [installmentsCount, setInstallmentsCount] = useState('');
+  const [dueDate, setDueDate] = useState('');
+
+  React.useEffect(() => {
+    if (modalType === 'loan') {
+      const p = parseFloat(amount) || 0;
+      const i = parseFloat(interestAmount) || 0;
+      setTotalToReceive((p + i).toString());
+    }
+  }, [amount, interestAmount, modalType]);
+
+  const today = new Date();
+
+  const dailyStats = useMemo(() => {
+    const todayTransactions = transactions.filter(t => isSameDay(parseISO(t.date), today));
+    
+    const earningsBase = todayTransactions
+      .filter(t => t.type === 'earning')
+      .reduce((acc, t) => acc + t.amount, 0);
+      
+    const loansProfitToday = todayTransactions
+      .filter(t => t.type === 'loan' && t.category === 'Lucro Empréstimo')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const loansInterestToday = todayTransactions
+      .filter(t => t.type === 'loan' && t.category === 'Emprestado')
+      .reduce((acc, t) => acc + (t.interestAmount || 0), 0);
+
+    // Earnings now includes manual earnings, manual loan profits, and accrued interest from new loans
+    const earnings = earningsBase + loansProfitToday + loansInterestToday;
+      
+    const expenses = todayTransactions
+      .filter(t => t.type === 'expense')
+      .reduce((acc, t) => acc + t.amount, 0);
+      
+    const loans = todayTransactions
+      .filter(t => t.type === 'loan')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const coop = todayTransactions
+      .filter(t => t.type === 'cooperative')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const investment = todayTransactions
+      .filter(t => t.type === 'investment')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    // Specific categories for today
+    const loansIn = todayTransactions
+      .filter(t => t.type === 'loan' && t.category === 'Recebimento')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const loansOut = todayTransactions
+      .filter(t => t.type === 'loan' && t.category === 'Emprestado')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const coopIn = todayTransactions
+      .filter(t => t.type === 'cooperative' && t.category === 'Entrada')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const coopOut = todayTransactions
+      .filter(t => t.type === 'cooperative' && t.category === 'Saída')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const investIn = todayTransactions
+      .filter(t => t.type === 'investment' && t.category === 'ResgateInvest')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const investOut = todayTransactions
+      .filter(t => t.type === 'investment' && t.category === 'Investimento')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    // Global Stats
+    const allTransactionsBeforeToday = transactions.filter(t => {
+      const tDate = parseISO(t.date);
+      tDate.setHours(0, 0, 0, 0);
+      const todayDate = new Date(today);
+      todayDate.setHours(0, 0, 0, 0);
+      return tDate < todayDate;
+    });
+
+    const calculateBalance = (txs: Transaction[]) => {
+      return txs.reduce((acc, t) => {
+        if (t.type === 'earning') return acc + t.amount;
+        if (t.type === 'expense') return acc - t.amount;
+        if (t.type === 'loan') {
+          if (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo') return acc + t.amount;
+          if (t.category === 'Emprestado') return acc - t.amount;
+        }
+        if (t.type === 'cooperative') {
+          if (t.category === 'Entrada') return acc + t.amount;
+          if (t.category === 'Saída') return acc - t.amount;
+        }
+        if (t.type === 'investment') {
+          if (t.category === 'ResgateInvest') return acc + t.amount;
+          if (t.category === 'Investimento') return acc - t.amount;
+        }
+        return acc;
+      }, 0);
+    };
+
+    const saldoAnterior = initialBalance + calculateBalance(allTransactionsBeforeToday);
+    const lucroDoDia = earnings - expenses;
+    
+    // Dinheiro Disponível = Saldo Anterior + (Earnings excluding non-cash interest) - expenses + loansIn + Coop. Entrada + ResgateInvest - Emprestado - Coop. Saída - Investimento
+    // We use earningsBase + loansProfitToday because those are the cash parts of earnings.
+    const dinheiroDisponivel = saldoAnterior + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
+
+    // Pendências Emprét. = Initial Loan Balance + Global (Total Emprestado + Juros - Total Recebido)
+    // We also include 'earning' type with 'Empréstimo' category as a repayment if it exists
+    const allLoans = transactions.filter(t => t.type === 'loan');
+    const globalEmprestado = allLoans.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount + (t.interestAmount || 0), 0);
+    const globalRecebido = allLoans.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
+      transactions.filter(t => t.type === 'earning' && t.category === 'Empréstimo').reduce((acc, t) => acc + t.amount, 0);
+    const pendenciasEmprest = initialLoanBalance + globalEmprestado - globalRecebido;
+
+    const saldoDoDia = dinheiroDisponivel + pendenciasEmprest;
+
+    // Balance is earnings - expenses (loans and coop are excluded per user request)
+    const balance = earnings - expenses;
+
+    return { 
+      earnings, expenses, balance, loans, coop, 
+      saldoDoDia, dinheiroDisponivel, pendenciasEmprest, lucroDoDia, saldoAnterior,
+      loansIn, loansOut, coopIn, coopOut, investIn, investOut
+    };
+  }, [transactions]);
+
+  const loanStats = useMemo(() => {
+    const loanTransactions = transactions.filter(t => t.type === 'loan');
+    const earningLoanRepayments = transactions.filter(t => t.type === 'earning' && t.category === 'Empréstimo');
+    
+    // Group by person
+    const peopleMap: Record<string, { 
+      name: string, 
+      pending: number, 
+      totalLent: number, 
+      totalPaid: number,
+      installmentsPaid: number,
+      lastPaymentDate?: string,
+      onTimeCount: number,
+      lateCount: number,
+      transactions: Transaction[]
+    }> = {};
+    
+    const allLoanRelated = [...loanTransactions, ...earningLoanRepayments].sort((a, b) => parseISO(a.date).getTime() - parseISO(b.date).getTime());
+
+    allLoanRelated.forEach(t => {
+      if (!t.personName) return;
+      const name = t.personName.trim();
+      if (!peopleMap[name]) {
+        peopleMap[name] = { 
+          name, 
+          pending: 0, 
+          totalLent: 0, 
+          totalPaid: 0, 
+          installmentsPaid: 0,
+          onTimeCount: 0,
+          lateCount: 0,
+          transactions: []
+        };
+      }
+      
+      peopleMap[name].transactions.push(t);
+
+      if (t.type === 'loan' && t.category === 'Emprestado') {
+        const amountWithInterest = t.amount + (t.interestAmount || 0);
+        peopleMap[name].pending += amountWithInterest;
+        peopleMap[name].totalLent += amountWithInterest;
+      } else {
+        // It's a repayment (loan:Recebimento, loan:Lucro Empréstimo, or earning:Empréstimo)
+        peopleMap[name].pending -= t.amount;
+        peopleMap[name].totalPaid += t.amount;
+        peopleMap[name].installmentsPaid += 1;
+        peopleMap[name].lastPaymentDate = t.date;
+
+        // Check if on time
+        // We look for the most recent loan before this payment that has a due date
+        const relevantLoan = [...loanTransactions]
+          .filter(lt => lt.personName === t.personName && lt.category === 'Emprestado' && lt.dueDate && parseISO(lt.date) <= parseISO(t.date))
+          .sort((a, b) => parseISO(b.date).getTime() - parseISO(a.date).getTime())[0];
+
+        if (relevantLoan && relevantLoan.dueDate) {
+          if (parseISO(t.date) <= parseISO(relevantLoan.dueDate)) {
+            peopleMap[name].onTimeCount += 1;
+          } else {
+            peopleMap[name].lateCount += 1;
+          }
+        }
+      }
+    });
+    
+    const people = Object.values(peopleMap).sort((a, b) => b.pending - a.pending);
+    const totalPendenteCalculated = people.reduce((acc, p) => acc + p.pending, 0);
+    const totalPendente = initialLoanBalance + totalPendenteCalculated;
+
+    const totalEmprestado = loanTransactions.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount, 0);
+    const totalRecebido = loanTransactions.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
+      earningLoanRepayments.reduce((acc, t) => acc + t.amount, 0);
+    const totalLucro = loanTransactions.reduce((acc, t) => {
+      if (t.category === 'Lucro Empréstimo') return acc + t.amount;
+      if (t.category === 'Emprestado') return acc + (t.interestAmount || 0);
+      return acc;
+    }, 0) + earningLoanRepayments.reduce((acc, t) => acc + t.amount, 0);
+    const balance = totalRecebido - (totalEmprestado + (loanTransactions.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + (t.interestAmount || 0), 0)));
+    
+    return { 
+      totalEmprestado, 
+      totalRecebido, 
+      totalLucro, 
+      balance, 
+      transactions: loanTransactions,
+      people,
+      totalPendente
+    };
+  }, [transactions, initialLoanBalance]);
+
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter(t => {
+      const tDate = parseISO(t.date);
+      
+      const matchType = filterType === 'all' || t.type === filterType;
+      const matchCategory = filterCategory === 'all' || t.category === filterCategory;
+      const matchDate = !filterDate || t.date === filterDate;
+      const matchMonth = filterMonth === 'all' || (tDate.getMonth() + 1).toString().padStart(2, '0') === filterMonth;
+      const matchYear = filterYear === 'all' || tDate.getFullYear().toString() === filterYear;
+
+      return matchType && matchCategory && matchDate && matchMonth && matchYear;
+    });
+  }, [transactions, filterType, filterCategory, filterDate, filterMonth, filterYear]);
+
+  const calculateFinance = () => {
+    const p = parseFloat(calcPrincipal);
+    const n = parseFloat(calcMonths);
+    const r = parseFloat(calcRate) / 100; // monthly rate
+    const pmt = parseFloat(calcInstallment);
+
+    let resP = p;
+    let resN = n;
+    let resR = r;
+    let resPMT = pmt;
+
+    const inputs = [
+      { name: 'p', val: p },
+      { name: 'n', val: n },
+      { name: 'r', val: r },
+      { name: 'pmt', val: pmt }
+    ].filter(i => !isNaN(i.val) && i.val > 0);
+
+    if (inputs.length < 3) return;
+
+    if (isNaN(pmt)) {
+      // Calculate PMT
+      if (r === 0) resPMT = p / n;
+      else resPMT = p * (r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+      setCalcInstallment(resPMT.toFixed(2));
+    } else if (isNaN(p)) {
+      // Calculate P
+      if (r === 0) resP = pmt * n;
+      else resP = pmt * (Math.pow(1 + r, n) - 1) / (r * Math.pow(1 + r, n));
+      setCalcPrincipal(resP.toFixed(2));
+    } else if (isNaN(n)) {
+      // Calculate n
+      if (r === 0) resN = p / pmt;
+      else resN = Math.log(pmt / (pmt - p * r)) / Math.log(1 + r);
+      setCalcMonths(Math.round(resN).toString());
+    } else if (isNaN(r)) {
+      // Calculate r (Iterative)
+      if (Math.abs(p / n - pmt) < 0.01) {
+        resR = 0;
+      } else {
+        let low = 0;
+        let high = 1;
+        for (let i = 0; i < 100; i++) {
+          let mid = (low + high) / 2;
+          let testPMT = p * (mid * Math.pow(1 + mid, n)) / (Math.pow(1 + mid, n) - 1);
+          if (testPMT > pmt) high = mid;
+          else low = mid;
+        }
+        resR = low;
+      }
+      setCalcRate((resR * 100).toFixed(2));
+    }
+
+    setCalcResult({
+      principal: resP,
+      months: resN,
+      installment: resPMT,
+      rate: resR * 100,
+      totalPaid: resPMT * resN,
+      totalInterest: (resPMT * resN) - resP
+    });
+  };
+
+  const handleAddDebt = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!amount || !description || !date) return;
+
+    const baseDate = parseISO(date);
+    const recurrence = parseInt(debtRecurrence) || 0;
+    const newDebts: Debt[] = [];
+
+    const instances = recurrence > 0 ? 12 : 1;
+    const step = recurrence > 0 ? recurrence : 1;
+
+    for (let i = 0; i < instances; i++) {
+      const d = new Date(baseDate);
+      d.setMonth(d.getMonth() + (i * step));
+      
+      const debt: Debt = {
+        id: crypto.randomUUID(),
+        description,
+        amount: parseFloat(amount),
+        dueDate: format(d, 'yyyy-MM-dd'),
+        recurrenceMonths: recurrence,
+        isPaid: false,
+        month: format(d, 'yyyy-MM')
+      };
+      newDebts.push(debt);
+    }
+
+    setDebts([...newDebts, ...debts]);
+    setIsDebtModalOpen(false);
+    setAmount('');
+    setDescription('');
+    setDate(format(new Date(), 'yyyy-MM-dd'));
+    setDebtRecurrence('0');
+  };
+
+  const handleAddTransaction = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modalType || !amount) return;
+
+    const newTransaction: Transaction = {
+      id: crypto.randomUUID(),
+      type: modalType,
+      description: description || (
+        modalType === 'loan' ? (category === 'Recebimento' ? 'Recebimento' : 'Empréstimo') :
+        modalType === 'earning' ? (category === 'Empréstimo' ? 'Lucro Empréstimo' : 'Ganho') : 
+        modalType === 'expense' ? 'Despesa' : 
+        modalType === 'cooperative' ? 'Cooperativa' : 
+        modalType === 'investment' ? (subCategory || category) : 
+        category
+      ) || 'Sem descrição',
+      amount: parseFloat(amount),
+      date,
+      category: modalType === 'investment' ? (category === 'Investimento' ? 'Investimento' : 'ResgateInvest') : category || undefined,
+      personName: (modalType === 'loan' || (modalType === 'earning' && category === 'Empréstimo')) ? personName : undefined,
+      interestAmount: modalType === 'loan' ? parseFloat(interestAmount) || 0 : undefined,
+      totalToReceive: modalType === 'loan' ? parseFloat(totalToReceive) || 0 : undefined,
+      isInstallment: modalType === 'loan' && category === 'Emprestado' ? isInstallment : undefined,
+      installmentsCount: modalType === 'loan' && category === 'Emprestado' && isInstallment ? parseInt(installmentsCount) || 0 : undefined,
+      dueDate: modalType === 'loan' && category === 'Emprestado' ? dueDate : undefined,
+    };
+
+    if (modalType === 'loan' && category === 'Recebimento' && personName) {
+      const personPayments = transactions.filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName === personName);
+      newTransaction.installmentNumber = personPayments.length + 1;
+    }
+
+    if (modalType === 'investment' && subCategory) {
+      newTransaction.description = `${category}: ${subCategory}${description ? ' - ' + description : ''}`;
+    }
+
+    if (selectedDebtId) {
+      setDebts(prev => prev.map(d => d.id === selectedDebtId ? { ...d, isPaid: true, paidDate: date } : d));
+      setSelectedDebtId(null);
+    }
+
+    setTransactions([newTransaction, ...transactions]);
+    closeModal();
+  };
+
+  const openModal = (type: TransactionType) => {
+    setModalType(type);
+    if (type === 'loan') {
+      setCategory('Emprestado');
+    }
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setModalType(null);
+    setDescription('');
+    setAmount('');
+    setCategory('');
+    setSubCategory('');
+    setPersonName('');
+    setInterestAmount('');
+    setTotalToReceive('');
+    setIsInstallment(false);
+    setInstallmentsCount('');
+    setDueDate('');
+    setDate(format(new Date(), 'yyyy-MM-dd'));
+  };
+
+  const formatCurrency = (value: number) => {
+    return new Intl.NumberFormat('pt-BR', {
+      style: 'currency',
+      currency: 'BRL',
+    }).format(value);
+  };
+
+  const getIconForType = (type: TransactionType) => {
+    switch (type) {
+      case 'earning': return <ArrowUpRight className="text-emerald-500" />;
+      case 'expense': return <ArrowDownLeft className="text-rose-500" />;
+      case 'loan': return <HandCoins className="text-amber-500" />;
+      case 'cooperative': return <Users className="text-indigo-500" />;
+      case 'investment': return <ArrowUpRight className="text-blue-500" />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] text-slate-900 font-sans pb-12">
+      {/* Sidebar Overlay */}
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsSidebarOpen(false)}
+              className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-40"
+            />
+            <motion.aside
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="fixed top-0 left-0 bottom-0 w-72 bg-white shadow-2xl z-50 p-6 flex flex-col"
+            >
+              <div className="flex items-center justify-between mb-8">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center">
+                    <Wallet className="text-white w-5 h-5" />
+                  </div>
+                  <h1 className="font-bold text-lg tracking-tight">Menu</h1>
+                </div>
+                <button onClick={() => setIsSidebarOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <nav className="space-y-2 flex-1">
+                <button 
+                  onClick={() => { setActiveView('dashboard'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'dashboard' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <Wallet className="w-5 h-5" />
+                  Início
+                </button>
+                <button 
+                  onClick={() => { setActiveView('history'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'history' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <History className="w-5 h-5" />
+                  Histórico
+                </button>
+                <button 
+                  onClick={() => { setActiveView('dailyBalance'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'dailyBalance' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <DollarSign className="w-5 h-5" />
+                  Saldo Diário
+                </button>
+                <button 
+                  onClick={() => { setActiveView('reports'); setIsSidebarOpen(false); setReportType(null); setReportYear(null); setReportMonth(null); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'reports' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <FileText className="w-5 h-5" />
+                  Relatórios
+                </button>
+                <button 
+                  onClick={() => { setActiveView('loanControl'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'loanControl' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <HandCoins className="w-5 h-5" />
+                  Controle Empréstimo
+                </button>
+                <button 
+                  onClick={() => { setActiveView('debts'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'debts' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <AlertCircle className="w-5 h-5" />
+                  Dívidas
+                </button>
+                <button 
+                  onClick={() => { setActiveView('coop'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'coop' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <CreditCard className="w-5 h-5" />
+                  Prestação Cooperativa
+                </button>
+                <button 
+                  onClick={() => { setActiveView('calculator'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'calculator' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <Calculator className="w-5 h-5" />
+                  Calculadora Financeira
+                </button>
+              </nav>
+
+              <div className="pt-6 border-t border-slate-100 text-center">
+                <p className="text-xs text-slate-400">FinançasPro v1.0</p>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
+        <div className="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <button 
+              onClick={() => setIsSidebarOpen(true)}
+              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
+            >
+              <Menu className="w-6 h-6 text-slate-600" />
+            </button>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center">
+                <Wallet className="text-white w-5 h-5" />
+              </div>
+              <h1 className="font-bold text-lg tracking-tight">FinançasPro</h1>
+            </div>
+          </div>
+          <div className="text-sm font-medium text-slate-500 hidden sm:block">
+            {format(today, "EEEE, d 'de' MMMM", { locale: ptBR })}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-4 py-8 space-y-8">
+        {activeView === 'dashboard' ? (
+          <>
+            {/* Summary Cards */}
+            <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <motion.div 
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex flex-col justify-between"
+              >
+                <div className="flex justify-between items-start mb-4">
+                  <span className="text-sm font-medium text-slate-500 uppercase tracking-wider">Saldo do Dia</span>
+                  <Wallet className={cn("w-5 h-5", dailyStats.balance >= 0 ? "text-emerald-500" : "text-rose-500")} />
+                </div>
+                <div className={cn("text-2xl font-bold", dailyStats.balance >= 0 ? "text-emerald-600" : "text-rose-600")}>
+                  {formatCurrency(dailyStats.balance)}
+                </div>
+              </motion.div>
+
+              <motion.div 
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.1 }}
+                className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex flex-col justify-between"
+              >
+                <div className="flex justify-between items-start mb-4">
+                  <span className="text-sm font-medium text-slate-500 uppercase tracking-wider">Ganhos do Dia</span>
+                  <TrendingUp className="text-blue-500 w-5 h-5" />
+                </div>
+                <div className="text-2xl font-bold text-blue-600">
+                  {formatCurrency(dailyStats.earnings)}
+                </div>
+              </motion.div>
+
+              <motion.div 
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.2 }}
+                className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 flex flex-col justify-between"
+              >
+                <div className="flex justify-between items-start mb-4">
+                  <span className="text-sm font-medium text-slate-500 uppercase tracking-wider">Despesas do Dia</span>
+                  <TrendingDown className="text-blue-500 w-5 h-5" />
+                </div>
+                <div className="text-2xl font-bold text-blue-600">
+                  {formatCurrency(dailyStats.expenses)}
+                </div>
+              </motion.div>
+            </section>
+
+            {/* Action Buttons */}
+            <section className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <button 
+                onClick={() => openModal('earning')}
+                className="flex flex-col items-center justify-center gap-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 p-6 rounded-2xl transition-all border border-emerald-100 group"
+              >
+                <PlusCircle className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Ganho</span>
+              </button>
+              
+              <button 
+                onClick={() => openModal('expense')}
+                className="flex flex-col items-center justify-center gap-3 bg-rose-50 hover:bg-rose-100 text-rose-700 p-6 rounded-2xl transition-all border border-rose-100 group"
+              >
+                <MinusCircle className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Despesa</span>
+              </button>
+
+              <button 
+                onClick={() => setIsDebtModalOpen(true)}
+                className="flex flex-col items-center justify-center gap-3 bg-orange-50 hover:bg-orange-100 text-orange-700 p-6 rounded-2xl transition-all border border-orange-100 group"
+              >
+                <AlertCircle className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Dívida</span>
+              </button>
+
+              <button 
+                onClick={() => openModal('loan')}
+                className="flex flex-col items-center justify-center gap-3 bg-amber-50 hover:bg-amber-100 text-amber-700 p-6 rounded-2xl transition-all border border-amber-100 group"
+              >
+                <HandCoins className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Empréstimo</span>
+              </button>
+
+              <button 
+                onClick={() => openModal('cooperative')}
+                className="flex flex-col items-center justify-center gap-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 p-6 rounded-2xl transition-all border border-indigo-100 group"
+              >
+                <Users className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Cooperativa</span>
+              </button>
+
+              <button 
+                onClick={() => openModal('investment')}
+                className="flex flex-col items-center justify-center gap-3 bg-blue-50 hover:bg-blue-100 text-blue-700 p-6 rounded-2xl transition-all border border-blue-100 group"
+              >
+                <ArrowUpRight className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Investimento</span>
+              </button>
+
+              {/* Saldo Diário Button - Spans 2 columns on small screens and up */}
+              <button 
+                onClick={() => { setActiveView('dailyBalance'); setSelectedPerson(null); }}
+                className="col-span-2 sm:col-span-2 flex items-center justify-center gap-4 bg-slate-900 hover:bg-slate-800 text-white p-6 rounded-2xl transition-all border border-slate-800 group shadow-xl shadow-slate-200"
+              >
+                <div className="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <DollarSign className="w-6 h-6 text-white" />
+                </div>
+                <div className="text-left">
+                  <span className="block font-bold text-lg leading-tight">Saldo Diário</span>
+                  <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">Fluxo Total de Caixa</span>
+                </div>
+              </button>
+            </section>
+          </>
+        ) : activeView === 'history' ? (
+          <motion.section 
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="space-y-4"
+          >
+            {/* Filters */}
+            <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-4">
+              <div className="flex items-center gap-2 mb-2">
+                <History className="text-indigo-500 w-5 h-5" />
+                <h2 className="font-bold text-slate-800 text-lg">Filtros de Histórico</h2>
+              </div>
+              
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                {/* Type Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Tipo</label>
+                  <select 
+                    value={filterType}
+                    onChange={(e) => { setFilterType(e.target.value as any); setFilterCategory('all'); }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="all">Todos</option>
+                    <option value="earning">Ganhos</option>
+                    <option value="expense">Despesas</option>
+                    <option value="loan">Empréstimos</option>
+                    <option value="cooperative">Cooperativa</option>
+                  </select>
+                </div>
+
+                {/* Category Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Categoria</label>
+                  <select 
+                    value={filterCategory}
+                    onChange={(e) => setFilterCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="all">Todas</option>
+                    {filterType === 'earning' && (
+                      <>
+                        <option value="Lotação">Lotação</option>
+                        <option value="Cartões">Cartões</option>
+                        <option value="Empréstimo">Empréstimo</option>
+                        <option value="Rendimento">Rendimento</option>
+                        <option value="Outros">Outros</option>
+                      </>
+                    )}
+                    {filterType === 'expense' && (
+                      <>
+                        <option value="Gasolina">Gasolina</option>
+                        <option value="Mercado">Mercado</option>
+                        <option value="Fixa">Fixa</option>
+                        <option value="Variável">Variável</option>
+                        <option value="Comida">Comida</option>
+                      </>
+                    )}
+                    {filterType === 'loan' && (
+                      <>
+                        <option value="Emprestado">Emprestado</option>
+                        <option value="Lucro Empréstimo">Lucro Empréstimo</option>
+                        <option value="Recebimento">Recebimento</option>
+                      </>
+                    )}
+                    {filterType === 'cooperative' && (
+                      <>
+                        <option value="Entrada">Entrada</option>
+                        <option value="Saída">Saída</option>
+                      </>
+                    )}
+                    {filterType === 'investment' && (
+                      <>
+                        <option value="Investimento">Investimento</option>
+                        <option value="ResgateInvest">ResgateInvest</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                {/* Date Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Dia Específico</label>
+                  <input 
+                    type="date"
+                    value={filterDate}
+                    onChange={(e) => setFilterDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+
+                {/* Month Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Mês</label>
+                  <select 
+                    value={filterMonth}
+                    onChange={(e) => setFilterMonth(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="all">Todos</option>
+                    {Array.from({ length: 12 }, (_, i) => (
+                      <option key={i + 1} value={(i + 1).toString().padStart(2, '0')}>
+                        {format(new Date(2024, i, 1), 'MMMM', { locale: ptBR })}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Year Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Ano</label>
+                  <select 
+                    value={filterYear}
+                    onChange={(e) => setFilterYear(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="all">Todos</option>
+                    {[2024, 2025, 2026].map(year => (
+                      <option key={year} value={year.toString()}>{year}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button 
+                  onClick={() => {
+                    setFilterType('all');
+                    setFilterCategory('all');
+                    setFilterDate('');
+                    setFilterMonth('all');
+                    setFilterYear('all');
+                  }}
+                  className="text-xs font-bold text-indigo-600 hover:text-indigo-700 uppercase tracking-wider"
+                >
+                  Limpar Filtros
+                </button>
+              </div>
+            </div>
+
+            {/* List */}
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <History className="text-slate-400 w-5 h-5" />
+                  <h2 className="font-bold text-slate-800">Resultados ({filteredTransactions.length})</h2>
+                </div>
+                <button 
+                  onClick={() => setActiveView('dashboard')}
+                  className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
+                >
+                  Voltar ao Início
+                </button>
+              </div>
+              
+              <div className="divide-y divide-slate-50">
+                {filteredTransactions.length === 0 ? (
+                  <div className="p-12 text-center text-slate-400">
+                    <p>Nenhuma transação encontrada com os filtros selecionados.</p>
+                  </div>
+                ) : (
+                  filteredTransactions.map((t) => (
+                    <motion.div 
+                      key={t.id}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors"
+                    >
+                      <div className="flex items-center gap-4">
+                        <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center">
+                          {getIconForType(t.type)}
+                        </div>
+                        <div>
+                          <p className="font-semibold text-slate-800">
+                            {t.type === 'loan' && t.personName ? `${t.personName} - ` : ''}
+                            {t.type === 'cooperative' ? 'Cooperativa' : t.description}
+                            {t.type === 'cooperative' && t.description && t.description !== 'Cooperativa' && (
+                              <span className="ml-1 text-slate-500 font-normal text-sm">({t.description})</span>
+                            )}
+                            {t.category && <span className="ml-2 text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-500 uppercase">{t.category}</span>}
+                          </p>
+                          <p className="text-xs text-slate-400 flex items-center gap-1 flex-wrap">
+                            <span className="flex items-center gap-1">
+                              <Calendar className="w-3 h-3" />
+                              {format(parseISO(t.date), "d 'de' MMM 'de' yyyy", { locale: ptBR })}
+                            </span>
+                            {t.type === 'loan' && t.interestAmount !== undefined && t.interestAmount > 0 && (
+                              <span className="ml-2 text-amber-600 font-medium">• Juros: {formatCurrency(t.interestAmount)}</span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <div className={cn(
+                        "font-bold",
+                        (t.type === 'earning' || 
+                         (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
+                         (t.type === 'cooperative' && t.category === 'Entrada') ||
+                         (t.type === 'investment' && t.category === 'ResgateInvest')) ? "text-emerald-600" : "text-rose-600"
+                      )}>
+                        {(t.type === 'earning' || 
+                          (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
+                          (t.type === 'cooperative' && t.category === 'Entrada') ||
+                          (t.type === 'investment' && t.category === 'ResgateInvest')) ? '+' : '-'} {formatCurrency(t.amount)}
+                      </div>
+                    </motion.div>
+                  ))
+                )}
+              </div>
+            </div>
+          </motion.section>
+        ) : activeView === 'dailyBalance' ? (
+          <motion.section 
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="space-y-6 pb-20"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Saldo Diário</h2>
+                <p className="text-slate-500 text-sm">Resumo detalhado do seu fluxo de caixa</p>
+              </div>
+              <div className="bg-white px-4 py-2 rounded-2xl shadow-sm border border-slate-100 flex items-center gap-2 text-sm font-medium text-slate-600">
+                <Calendar className="w-4 h-4 text-indigo-500" />
+                {format(today, "d 'de' MMMM", { locale: ptBR })}
+              </div>
+            </div>
+
+            {/* Main Balance Card */}
+            <div className="bg-slate-900 rounded-[2.5rem] p-8 text-white shadow-2xl shadow-slate-200 relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full -mr-20 -mt-20 blur-3xl" />
+              <div className="relative z-10 space-y-8">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                  <div className="bg-white/10 p-6 rounded-3xl backdrop-blur-md relative group border border-white/10">
+                    <div className="flex items-center gap-2 text-slate-400 mb-2">
+                      <Wallet className="w-4 h-4" />
+                      <p className="text-xs font-bold uppercase tracking-widest">Dinheiro Disponível</p>
+                    </div>
+                    <p className="text-4xl font-black tracking-tighter">{formatCurrency(dailyStats.dinheiroDisponivel)}</p>
+                    <button 
+                      onClick={() => setIsInitialBalanceModalOpen(true)}
+                      className="absolute top-4 right-4 p-2 bg-white/20 text-white rounded-xl opacity-0 group-hover:opacity-100 transition-opacity hover:bg-white/30"
+                      title="Ajustar Dinheiro Anterior"
+                    >
+                      <PlusCircle className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="bg-white/10 p-6 rounded-3xl backdrop-blur-md relative group border border-white/10">
+                    <div className="flex items-center gap-2 text-slate-400 mb-2">
+                      <HandCoins className="w-4 h-4" />
+                      <p className="text-xs font-bold uppercase tracking-widest">Pendências Emprét.</p>
+                    </div>
+                    <p className="text-4xl font-black tracking-tighter">{formatCurrency(dailyStats.pendenciasEmprest)}</p>
+                    <button 
+                      onClick={() => setIsInitialLoanBalanceModalOpen(true)}
+                      className="absolute top-4 right-4 p-2 bg-white/20 text-white rounded-xl opacity-0 group-hover:opacity-100 transition-opacity hover:bg-white/30"
+                      title="Ajustar Pendências Anteriores"
+                    >
+                      <PlusCircle className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-6 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <TrendingUp className="w-4 h-4" />
+                    <span className="text-xs font-bold uppercase tracking-widest">Saldo Total do Dia</span>
+                  </div>
+                  <h3 className="text-2xl font-bold tracking-tight text-indigo-300">
+                    {formatCurrency(dailyStats.saldoDoDia)}
+                  </h3>
+                </div>
+              </div>
+            </div>
+
+            {/* Secondary Stats Grid */}
+            <div className="grid grid-cols-2 gap-4">
+              <div className={cn(
+                "p-5 rounded-3xl border shadow-sm transition-all",
+                dailyStats.lucroDoDia < 0 ? "bg-rose-50 border-rose-100" : "bg-emerald-50 border-emerald-100"
+              )}>
+                <p className={cn(
+                  "text-[10px] font-bold uppercase tracking-wider mb-1",
+                  dailyStats.lucroDoDia < 0 ? "text-rose-500" : "text-emerald-500"
+                )}>Lucro do Dia</p>
+                <p className={cn(
+                  "text-xl font-black",
+                  dailyStats.lucroDoDia < 0 ? "text-rose-700" : "text-emerald-700"
+                )}>{formatCurrency(dailyStats.lucroDoDia)}</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm relative group">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Saldo Anterior</p>
+                <p className="text-xl font-black text-slate-800">{formatCurrency(dailyStats.saldoAnterior)}</p>
+                <button 
+                  onClick={() => setIsInitialBalanceModalOpen(true)}
+                  className="absolute top-4 right-4 p-1.5 bg-slate-50 text-slate-400 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:text-indigo-600 hover:bg-indigo-50"
+                  title="Ajustar Saldo Inicial"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Detailed Breakdown */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Entradas */}
+              <div className="space-y-4">
+                <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                  <ArrowUpRight className="w-4 h-4 text-emerald-500" />
+                  Entradas
+                </h3>
+                <div className="bg-white rounded-3xl border border-slate-100 shadow-sm divide-y divide-slate-50">
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Ganhos</span>
+                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.earnings)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Recebimento Emprét.</span>
+                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.loansIn)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Cooperativa Entrada</span>
+                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.coopIn)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Resgate Invest.</span>
+                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.investIn)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Saídas */}
+              <div className="space-y-4">
+                <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                  <ArrowDownLeft className="w-4 h-4 text-rose-500" />
+                  Saídas
+                </h3>
+                <div className="bg-white rounded-3xl border border-slate-100 shadow-sm divide-y divide-slate-50">
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Despesas</span>
+                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.expenses)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Capital Emprestado</span>
+                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.loansOut)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Cooperativa Saída</span>
+                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.coopOut)}</span>
+                  </div>
+                  <div className="p-4 flex justify-between items-center">
+                    <span className="text-sm text-slate-600 font-medium">Investimento</span>
+                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.investOut)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button 
+              onClick={() => setActiveView('dashboard')}
+              className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold transition-all shadow-lg hover:bg-slate-800 flex items-center justify-center gap-2"
+            >
+              Voltar ao Painel
+            </button>
+          </motion.section>
+        ) : activeView === 'loanControl' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-8"
+          >
+            {selectedPerson ? (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <button 
+                    onClick={() => setSelectedPerson(null)}
+                    className="flex items-center gap-2 text-slate-500 font-bold hover:text-slate-800 transition-colors"
+                  >
+                    <ArrowDownLeft className="w-5 h-5 rotate-90" />
+                    Voltar para Lista
+                  </button>
+                  <h2 className="text-2xl font-black text-slate-800">{selectedPerson}</h2>
+                </div>
+
+                {(() => {
+                  const person = loanStats.people.find(p => p.name === selectedPerson);
+                  if (!person) return null;
+
+                  const reliability = person.totalPaid > 0 
+                    ? Math.round((person.onTimeCount / (person.onTimeCount + person.lateCount || 1)) * 100)
+                    : null;
+
+                  return (
+                    <div className="space-y-8">
+                      {/* Summary Cards */}
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Emprestado</p>
+                          <p className="text-2xl font-black text-slate-800">{formatCurrency(person.totalLent)}</p>
+                        </div>
+                        <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Pago</p>
+                          <p className="text-2xl font-black text-emerald-600">{formatCurrency(person.totalPaid)}</p>
+                        </div>
+                        <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Saldo Restante</p>
+                          <p className="text-2xl font-black text-rose-600">{formatCurrency(person.pending)}</p>
+                        </div>
+                        <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Confiabilidade</p>
+                          <div className="flex items-center gap-2">
+                            <p className={cn(
+                              "text-2xl font-black",
+                              reliability === null ? "text-slate-400" :
+                              reliability >= 80 ? "text-emerald-600" :
+                              reliability >= 50 ? "text-amber-600" : "text-rose-600"
+                            )}>
+                              {reliability === null ? 'N/A' : `${reliability}%`}
+                            </p>
+                            {reliability !== null && (
+                              <span className="text-[10px] font-bold text-slate-400">em dia</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                        {/* Transaction History */}
+                        <div className="space-y-4">
+                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                            <History className="w-4 h-4" />
+                            Histórico de Movimentações
+                          </h3>
+                          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                            <div className="divide-y divide-slate-50">
+                              {[...person.transactions].reverse().map((t) => (
+                                <div key={t.id} className="p-4 flex justify-between items-center hover:bg-slate-50 transition-colors">
+                                  <div>
+                                    <p className="font-bold text-slate-800 text-sm">{t.description}</p>
+                                    <div className="flex items-center gap-2 mt-1">
+                                      <span className={cn(
+                                        "text-[10px] font-bold uppercase px-1.5 py-0.5 rounded",
+                                        t.category === 'Emprestado' ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"
+                                      )}>
+                                        {t.category}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</span>
+                                      {t.dueDate && (
+                                        <span className="text-[10px] text-amber-600 font-bold">Vence: {format(parseISO(t.dueDate), "dd/MM/yy")}</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="text-right">
+                                    <p className={cn(
+                                      "font-black",
+                                      t.category === 'Emprestado' ? "text-rose-600" : "text-emerald-600"
+                                    )}>
+                                      {t.category === 'Emprestado' ? '-' : '+'} {formatCurrency(t.amount)}
+                                    </p>
+                                    {t.interestAmount && t.interestAmount > 0 && (
+                                      <p className="text-[10px] text-slate-400 font-bold">+ {formatCurrency(t.interestAmount)} juros</p>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Installment Summary */}
+                        <div className="space-y-4">
+                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                            <CreditCard className="w-4 h-4" />
+                            Resumo de Parcelas
+                          </h3>
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-6">
+                            <div className="flex items-center justify-between">
+                              <div>
+                                <p className="text-xs text-slate-400 font-bold uppercase">Parcelas Pagas</p>
+                                <p className="text-3xl font-black text-slate-800">{person.installmentsPaid}</p>
+                              </div>
+                              <div className="text-right">
+                                <p className="text-xs text-slate-400 font-bold uppercase">Último Pagamento</p>
+                                <p className="text-lg font-bold text-slate-600">
+                                  {person.lastPaymentDate ? format(parseISO(person.lastPaymentDate), "dd/MM/yyyy") : 'Nenhum'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="space-y-3">
+                              <p className="text-xs text-slate-400 font-bold uppercase">Estatísticas de Pagamento</p>
+                              <div className="flex gap-2">
+                                <div className="flex-1 bg-emerald-50 p-3 rounded-2xl border border-emerald-100">
+                                  <p className="text-[10px] font-bold text-emerald-600 uppercase">No Prazo</p>
+                                  <p className="text-xl font-black text-emerald-700">{person.onTimeCount}</p>
+                                </div>
+                                <div className="flex-1 bg-rose-50 p-3 rounded-2xl border border-rose-100">
+                                  <p className="text-[10px] font-bold text-rose-600 uppercase">Atrasadas</p>
+                                  <p className="text-xl font-black text-rose-700">{person.lateCount}</p>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="space-y-3">
+                              <p className="text-xs text-slate-400 font-bold uppercase">Últimos Pagamentos</p>
+                              <div className="space-y-2">
+                                {person.transactions
+                                  .filter(t => t.type === 'earning' || (t.type === 'loan' && t.category !== 'Emprestado'))
+                                  .slice(-3)
+                                  .reverse()
+                                  .map((p, idx) => (
+                                    <div key={idx} className="flex justify-between items-center p-2 bg-slate-50 rounded-xl border border-slate-100">
+                                      <span className="text-xs font-bold text-slate-600">{format(parseISO(p.date), "dd/MM/yyyy")}</span>
+                                      <span className="text-xs font-black text-emerald-600">{formatCurrency(p.amount)}</span>
+                                    </div>
+                                  ))}
+                                {person.installmentsPaid === 0 && (
+                                  <p className="text-xs text-slate-400 italic">Nenhum pagamento realizado.</p>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                              <div className="flex items-center gap-2 text-amber-600 mb-2">
+                                <AlertCircle className="w-4 h-4" />
+                                <span className="text-xs font-bold uppercase">Observação</span>
+                              </div>
+                              <p className="text-xs text-slate-500 leading-relaxed">
+                                {reliability === null ? 'Ainda não há pagamentos registrados para este cliente.' :
+                                 reliability >= 90 ? 'Este cliente possui um excelente histórico de pagamentos pontuais.' :
+                                 reliability >= 70 ? 'Este cliente costuma pagar em dia, com poucos atrasos registrados.' :
+                                 'Atenção: Este cliente possui um histórico frequente de atrasos nos pagamentos.'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 bg-amber-100 rounded-2xl flex items-center justify-center">
+                      <HandCoins className="text-amber-600 w-6 h-6" />
+                    </div>
+                    <div>
+                      <h2 className="text-2xl font-bold text-slate-800">Controle de Empréstimos</h2>
+                      <p className="text-slate-500 text-sm">Gestão de valores pendentes e recebimentos</p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={() => openModal('loan')}
+                    className="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-lg shadow-amber-200 flex items-center gap-2"
+                  >
+                    <PlusCircle className="w-4 h-4" />
+                    Novo Registro
+                  </button>
+                </div>
+
+                {/* Total Pending Card */}
+                <div className="bg-slate-900 rounded-[2.5rem] p-8 text-white shadow-2xl shadow-slate-200 relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full -mr-20 -mt-20 blur-3xl" />
+                  <div className="relative z-10 text-center">
+                    <div className="flex items-center justify-center gap-2 text-slate-400 mb-2">
+                      <DollarSign className="w-5 h-5" />
+                      <span className="text-xs font-bold uppercase tracking-widest">Total Pendente a Receber</span>
+                    </div>
+                    <h3 className="text-6xl font-black tracking-tighter text-amber-400">
+                      {formatCurrency(loanStats.totalPendente)}
+                    </h3>
+                    <div className="mt-4 flex items-center justify-center gap-6 text-sm text-slate-400">
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-emerald-500" />
+                        <span>Total Recebido: {formatCurrency(loanStats.totalRecebido)}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-indigo-500" />
+                        <span>Lucro Total: {formatCurrency(loanStats.totalLucro)}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                  {/* People with Pending Balances */}
+                  <div className="lg:col-span-2 space-y-4">
+                    <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                      <Users className="w-4 h-4" />
+                      Pessoas com Pendências
+                    </h3>
+                    <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+                      <div className="divide-y divide-slate-50">
+                        {loanStats.people.length === 0 ? (
+                          <div className="p-12 text-center text-slate-400">
+                            <p>Nenhuma pessoa com pendência encontrada.</p>
+                          </div>
+                        ) : (
+                          loanStats.people.map((person) => (
+                            <div key={person.name} className="p-6 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                              <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center font-bold text-slate-500 text-xl">
+                                  {person.name.charAt(0).toUpperCase()}
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-800 text-lg">{person.name}</p>
+                                  <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">Saldo Devedor</p>
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <p className={cn(
+                                  "text-xl font-black",
+                                  person.pending > 0 ? "text-rose-600" : "text-emerald-600"
+                                )}>
+                                  {formatCurrency(person.pending)}
+                                </p>
+                                <div className="flex flex-col items-end gap-1">
+                                  <button 
+                                    onClick={() => {
+                                      setPersonName(person.name);
+                                      openModal('loan');
+                                    }}
+                                    className="text-[10px] font-bold text-indigo-600 uppercase hover:underline"
+                                  >
+                                    Novo Lançamento
+                                  </button>
+                                  <button 
+                                    onClick={() => setSelectedPerson(person.name)}
+                                    className="text-[10px] font-bold text-slate-400 uppercase hover:text-slate-600"
+                                  >
+                                    Ver Detalhes
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Recent Loan Transactions */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                      <History className="w-4 h-4" />
+                      Últimos Lançamentos
+                    </h3>
+                    <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+                      <div className="divide-y divide-slate-50">
+                        {loanStats.transactions.slice(0, 5).map((t) => (
+                          <div key={t.id} className="p-4 hover:bg-slate-50 transition-colors">
+                            <div className="flex justify-between items-start mb-1">
+                              <p className="font-bold text-slate-800 text-sm truncate max-w-[120px]">
+                                {t.personName || 'Sem Nome'}
+                              </p>
+                              <span className={cn(
+                                "text-xs font-bold",
+                                t.category === 'Emprestado' ? "text-rose-600" : "text-emerald-600"
+                              )}>
+                                {t.category === 'Emprestado' ? '-' : '+'} {formatCurrency(t.amount)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between items-center">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] text-slate-400 font-bold uppercase">{t.category}</span>
+                                {t.isInstallment && <span className="text-[8px] bg-indigo-50 text-indigo-600 px-1 rounded font-bold">Parcelado ({t.installmentsCount})</span>}
+                                {t.installmentNumber && <span className="text-[8px] bg-emerald-50 text-emerald-600 px-1 rounded font-bold">Parc. {t.installmentNumber}</span>}
+                              </div>
+                              <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yy")}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {loanStats.transactions.length > 5 && (
+                          <button 
+                            onClick={() => setActiveView('history')}
+                            className="w-full p-3 text-xs font-bold text-indigo-600 hover:bg-slate-50 transition-colors"
+                          >
+                            Ver Histórico Completo
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </motion.section>
+        ) : activeView === 'reports' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 bg-indigo-100 rounded-2xl flex items-center justify-center">
+                  <FileText className="text-indigo-600 w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-bold text-slate-800">Relatórios</h2>
+                  <p className="text-slate-500 text-sm">Análise detalhada de suas finanças</p>
+                </div>
+              </div>
+              {(reportType || reportYear || reportMonth) && (
+                <button 
+                  onClick={() => {
+                    if (reportMonth) setReportMonth(null);
+                    else if (reportYear) setReportYear(null);
+                    else if (reportType) setReportType(null);
+                    setReportSearch('');
+                  }}
+                  className="text-sm font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1"
+                >
+                  <ArrowDownLeft className="w-4 h-4 rotate-90" />
+                  Voltar
+                </button>
+              )}
+            </div>
+
+            {!reportType ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button 
+                  onClick={() => setReportType('earning')}
+                  className="bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all flex flex-col items-center gap-4 group"
+                >
+                  <div className="w-16 h-16 bg-emerald-50 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <TrendingUp className="text-emerald-500 w-8 h-8" />
+                  </div>
+                  <span className="font-bold text-slate-700">Ganhos</span>
+                </button>
+                <button 
+                  onClick={() => setReportType('expense')}
+                  className="bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all flex flex-col items-center gap-4 group"
+                >
+                  <div className="w-16 h-16 bg-rose-50 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <TrendingDown className="text-rose-500 w-8 h-8" />
+                  </div>
+                  <span className="font-bold text-slate-700">Despesas</span>
+                </button>
+                <button 
+                  onClick={() => setReportType('loan')}
+                  className="bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all flex flex-col items-center gap-4 group"
+                >
+                  <div className="w-16 h-16 bg-amber-50 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <HandCoins className="text-amber-500 w-8 h-8" />
+                  </div>
+                  <span className="font-bold text-slate-700">Empréstimos</span>
+                </button>
+                <button 
+                  onClick={() => setReportType('investment')}
+                  className="bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all flex flex-col items-center gap-4 group"
+                >
+                  <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <TrendingUp className="text-blue-500 w-8 h-8" />
+                  </div>
+                  <span className="font-bold text-slate-700">Investimentos</span>
+                </button>
+              </div>
+            ) : !reportYear ? (
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                {['2023', '2024', '2025', '2026', '2027', '2028'].map(year => (
+                  <button 
+                    key={year}
+                    onClick={() => setReportYear(year)}
+                    className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm hover:border-indigo-200 hover:bg-indigo-50/30 transition-all font-bold text-slate-700 text-lg"
+                  >
+                    {year}
+                  </button>
+                ))}
+              </div>
+            ) : !reportMonth ? (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { id: '01', name: 'Janeiro' }, { id: '02', name: 'Fevereiro' },
+                  { id: '03', name: 'Março' }, { id: '04', name: 'Abril' },
+                  { id: '05', name: 'Maio' }, { id: '06', name: 'Junho' },
+                  { id: '07', name: 'Julho' }, { id: '08', name: 'Agosto' },
+                  { id: '09', name: 'Setembro' }, { id: '10', name: 'Outubro' },
+                  { id: '11', name: 'Novembro' }, { id: '12', name: 'Dezembro' }
+                ].map(month => (
+                  <button 
+                    key={month.id}
+                    onClick={() => setReportMonth(month.id)}
+                    className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm hover:border-indigo-200 hover:bg-indigo-50/30 transition-all font-semibold text-slate-700"
+                  >
+                    {month.name}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {/* Search Filter */}
+                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="text"
+                      placeholder="Pesquisar por nome ou descrição..."
+                      value={reportSearch}
+                      onChange={(e) => setReportSearch(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  {reportSearch && (
+                    <button 
+                      onClick={() => setReportSearch('')}
+                      className="text-xs font-bold text-slate-400 hover:text-slate-600 uppercase"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+
+                {/* Summary Card */}
+                {(() => {
+                  const filtered = transactions.filter(t => {
+                    const tDate = parseISO(t.date);
+                    const matchesType = t.type === reportType || (reportType === 'loan' && t.type === 'earning' && t.category === 'Empréstimo');
+                    const matchesYear = tDate.getFullYear().toString() === reportYear;
+                    const matchesMonth = (tDate.getMonth() + 1).toString().padStart(2, '0') === reportMonth;
+                    const matchesSearch = reportSearch === '' || 
+                      (t.personName && t.personName.toLowerCase().includes(reportSearch.toLowerCase())) ||
+                      (t.description && t.description.toLowerCase().includes(reportSearch.toLowerCase())) ||
+                      (t.category && t.category.toLowerCase().includes(reportSearch.toLowerCase()));
+                    
+                    return matchesType && matchesYear && matchesMonth && matchesSearch;
+                  });
+                  
+                  const total = filtered.reduce((acc, t) => {
+                    if (reportType === 'loan') {
+                      return acc + (t.category === 'Emprestado' ? -t.amount : t.amount);
+                    }
+                    if (reportType === 'investment') {
+                      return acc + (t.category === 'Investimento' ? -t.amount : t.amount);
+                    }
+                    return acc + t.amount;
+                  }, 0);
+                  
+                  // Specific Loan Stats
+                  let loanProfit = 0;
+                  let totalLent = 0;
+                  let repaymentCount = 0;
+                  
+                  if (reportType === 'loan') {
+                    filtered.forEach(t => {
+                      if (t.category === 'Emprestado') {
+                        totalLent += t.amount;
+                        loanProfit += (t.interestAmount || 0);
+                      } else if (t.category === 'Recebimento' || (t.type === 'earning' && t.category === 'Empréstimo')) {
+                        repaymentCount += 1;
+                      }
+                    });
+                  }
+
+                  // Group by category
+                  const byCategory = filtered.reduce((acc, t) => {
+                    const cat = t.category || 'Outros';
+                    acc[cat] = (acc[cat] || 0) + t.amount;
+                    return acc;
+                  }, {} as Record<string, number>);
+
+                  // Group by person (for loan)
+                  const byPerson = filtered.reduce((acc, t) => {
+                    if (t.personName) {
+                      acc[t.personName] = (acc[t.personName] || 0) + (t.category === 'Emprestado' ? -t.amount : t.amount);
+                    }
+                    return acc;
+                  }, {} as Record<string, number>);
+
+                  // Group by date
+                  const byDate = filtered.reduce((acc, t) => {
+                    acc[t.date] = acc[t.date] || [];
+                    acc[t.date].push(t);
+                    return acc;
+                  }, {} as Record<string, Transaction[]>);
+
+                  const sortedDates = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
+
+                  return (
+                    <>
+                      <div className="bg-slate-900 p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
+                        <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full -mr-32 -mt-32 blur-3xl" />
+                        <div className="relative z-10">
+                          <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mb-2">
+                            Total {reportType === 'earning' ? 'Ganhos' : 
+                                   reportType === 'expense' ? 'Despesas' : 
+                                   reportType === 'loan' ? 'Empréstimos' : 'Investimentos'} - {reportMonth}/{reportYear}
+                          </p>
+                          <h3 className="text-5xl font-black tracking-tighter">
+                            {formatCurrency(total)}
+                          </h3>
+                        </div>
+                      </div>
+
+                      {reportType === 'loan' && (
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Lucro Estimado (Juros)</p>
+                            <p className="text-xl font-black text-emerald-600">{formatCurrency(loanProfit)}</p>
+                            {totalLent > 0 && (
+                              <p className="text-[10px] text-slate-400 font-bold mt-1">
+                                {((loanProfit / totalLent) * 100).toFixed(1)}% sobre o valor emprestado
+                              </p>
+                            )}
+                          </div>
+                          <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Emprestado no Mês</p>
+                            <p className="text-xl font-black text-rose-600">{formatCurrency(totalLent)}</p>
+                          </div>
+                          <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Qtd. de Recebimentos</p>
+                            <p className="text-xl font-black text-indigo-600">{repaymentCount}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      {reportType === 'loan' && Object.keys(byPerson).length > 0 && (
+                        <div className="space-y-4">
+                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Resumo por Pessoa</h3>
+                          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                            <div className="divide-y divide-slate-50">
+                              {Object.entries(byPerson).map(([name, val]) => (
+                                <div key={name} className="p-4 flex justify-between items-center">
+                                  <span className="font-bold text-slate-700">{name}</span>
+                                  <span className={cn("font-black", (val as number) < 0 ? "text-rose-600" : "text-emerald-600")}>
+                                    {(val as number) < 0 ? '-' : '+'} {formatCurrency(Math.abs(val as number))}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {Object.entries(byCategory).map(([cat, val]) => (
+                          <div key={cat} className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex justify-between items-center">
+                            <span className="font-bold text-slate-600">{cat}</span>
+                            <span className="font-black text-slate-900">{formatCurrency(val as number)}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="space-y-4">
+                        <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Detalhamento por Data</h3>
+                        {sortedDates.length === 0 ? (
+                          <div className="bg-white p-12 rounded-3xl border border-slate-100 text-center text-slate-400">
+                            Nenhum registro encontrado para este período.
+                          </div>
+                        ) : (
+                          sortedDates.map(dateStr => (
+                            <div key={dateStr} className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                              <div className="bg-slate-50 px-6 py-3 border-b border-slate-100 flex justify-between items-center">
+                                <span className="font-bold text-slate-500 text-sm">
+                                  {format(parseISO(dateStr), "d 'de' MMMM", { locale: ptBR })}
+                                </span>
+                                <span className="font-bold text-slate-800">
+                                  {formatCurrency(byDate[dateStr].reduce((acc, t) => acc + t.amount, 0))}
+                                </span>
+                              </div>
+                              <div className="divide-y divide-slate-50">
+                                {byDate[dateStr].map(t => (
+                                  <div key={t.id} className="p-4 flex justify-between items-center">
+                                    <div>
+                                      <p className="font-semibold text-slate-800">
+                                        {t.type === 'loan' && t.personName ? `${t.personName} - ` : ''}
+                                        {t.description || t.category}
+                                      </p>
+                                      <div className="flex items-center gap-2">
+                                        {t.description && t.category && t.type !== 'investment' && <p className="text-xs text-slate-400">{t.category}</p>}
+                                        {t.type === 'loan' && t.interestAmount !== undefined && t.interestAmount > 0 && (
+                                          <span className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-bold">Juros: {formatCurrency(t.interestAmount)}</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <span className={cn(
+                                      "font-bold",
+                                      (t.type === 'expense' || (t.type === 'loan' && t.category === 'Emprestado') || (t.type === 'investment' && t.category === 'Investimento')) ? "text-rose-600" : "text-emerald-600"
+                                    )}>
+                                      {(t.type === 'expense' || (t.type === 'loan' && t.category === 'Emprestado') || (t.type === 'investment' && t.category === 'Investimento')) ? '-' : '+'} {formatCurrency(t.amount)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+          </motion.section>
+        ) : activeView === 'calculator' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6 pb-20"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Calculadora Financeira</h2>
+                <p className="text-slate-500 text-sm">Simule financiamentos e empréstimos</p>
+              </div>
+              <button 
+                onClick={() => {
+                  setCalcPrincipal('');
+                  setCalcMonths('');
+                  setCalcRate('');
+                  setCalcInstallment('');
+                  setCalcResult(null);
+                }}
+                className="text-sm font-bold text-indigo-600 hover:text-indigo-700"
+              >
+                Limpar
+              </button>
+            </div>
+
+            <div className="bg-white p-8 rounded-[2.5rem] border border-slate-100 shadow-sm space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor do Financiamento (R$)</label>
+                  <input 
+                    type="number" 
+                    value={calcPrincipal}
+                    onChange={(e) => setCalcPrincipal(e.target.value)}
+                    placeholder="Ex: 10000"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Tempo (Meses)</label>
+                  <input 
+                    type="number" 
+                    value={calcMonths}
+                    onChange={(e) => setCalcMonths(e.target.value)}
+                    placeholder="Ex: 12"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Taxa de Juros (% ao mês)</label>
+                  <input 
+                    type="number" 
+                    value={calcRate}
+                    onChange={(e) => setCalcRate(e.target.value)}
+                    placeholder="Ex: 2.5"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor da Parcela (R$)</label>
+                  <input 
+                    type="number" 
+                    value={calcInstallment}
+                    onChange={(e) => setCalcInstallment(e.target.value)}
+                    placeholder="Ex: 950"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+              </div>
+
+              <button 
+                onClick={calculateFinance}
+                className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold text-lg hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
+              >
+                Calcular
+              </button>
+            </div>
+
+            {calcResult && (
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="space-y-6"
+              >
+                <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Resumo do Financiamento</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-900 p-6 rounded-3xl text-white shadow-xl">
+                    <p className="text-slate-400 text-xs font-bold uppercase tracking-widest mb-1">Montante Total</p>
+                    <p className="text-3xl font-black">{formatCurrency(calcResult.totalPaid)}</p>
+                  </div>
+                  <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 text-xs font-bold uppercase tracking-widest mb-1">Total de Juros</p>
+                    <p className="text-3xl font-black text-rose-600">{formatCurrency(calcResult.totalInterest)}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Valor Financiado</p>
+                    <p className="text-xl font-bold text-slate-800">{formatCurrency(calcResult.principal)}</p>
+                  </div>
+                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Valor da Parcela</p>
+                    <p className="text-xl font-bold text-slate-800">{formatCurrency(calcResult.installment)}</p>
+                  </div>
+                  <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total de Parcelas</p>
+                    <p className="text-xl font-bold text-slate-800">{calcResult.months}x</p>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </motion.section>
+        ) : activeView === 'debts' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6 pb-20"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Dívidas</h2>
+                <p className="text-slate-500 text-sm">Gerencie suas contas fixas e variáveis</p>
+              </div>
+              <div className="flex items-center gap-3">
+                <input 
+                  type="month" 
+                  value={debtMonthFilter}
+                  onChange={(e) => setDebtMonthFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            {(() => {
+              const monthDebts = debts.filter(d => d.month === debtMonthFilter);
+              const pending = monthDebts.filter(d => !d.isPaid);
+              const paid = monthDebts.filter(d => d.isPaid);
+
+              return (
+                <div className="space-y-8">
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Pendentes ({pending.length})</h3>
+                    {pending.length === 0 ? (
+                      <div className="bg-white p-8 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400">
+                        Nenhuma dívida pendente para este mês.
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50">
+                        {pending.map(d => (
+                          <div key={d.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                            <div className="flex items-center gap-4">
+                              <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center">
+                                <AlertCircle className="text-rose-500 w-5 h-5" />
+                              </div>
+                              <div>
+                                <p className="font-bold text-slate-800">{d.description}</p>
+                                <p className="text-xs text-slate-400">Vence em {format(parseISO(d.dueDate), "d 'de' MMMM", { locale: ptBR })}</p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-4">
+                              <span className="font-black text-rose-600">{formatCurrency(d.amount)}</span>
+                              <button 
+                                onClick={() => {
+                                  setModalType('expense');
+                                  setCategory('Fixa');
+                                  setDescription(d.description);
+                                  setAmount(d.amount.toString());
+                                  setSelectedDebtId(d.id);
+                                  setIsModalOpen(true);
+                                }}
+                                className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-bold hover:bg-emerald-100 transition-colors"
+                              >
+                                Pagar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Pagas ({paid.length})</h3>
+                    {paid.length === 0 ? (
+                      <div className="bg-white p-8 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400">
+                        Nenhuma dívida paga para este mês.
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50 opacity-60">
+                        {paid.map(d => (
+                          <div key={d.id} className="p-4 flex items-center justify-between">
+                            <div className="flex items-center gap-4">
+                              <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center">
+                                <CheckCircle className="text-emerald-500 w-5 h-5" />
+                              </div>
+                              <div>
+                                <p className="font-bold text-slate-800 line-through">{d.description}</p>
+                                <p className="text-xs text-slate-400">Pago em {d.paidDate ? format(parseISO(d.paidDate), "d/MM/yyyy") : '-'}</p>
+                              </div>
+                            </div>
+                            <span className="font-black text-slate-400">{formatCurrency(d.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </motion.section>
+        ) : (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="bg-white p-12 rounded-3xl border border-slate-100 text-center space-y-4"
+          >
+            <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto">
+              <FileText className="text-slate-300 w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-800 capitalize">Cooperativa</h2>
+            <p className="text-slate-500">Esta funcionalidade está em desenvolvimento.</p>
+            <button 
+              onClick={() => setActiveView('dashboard')}
+              className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700 transition-colors"
+            >
+              Voltar ao Início
+            </button>
+          </motion.div>
+        )}
+      </main>
+
+      {/* Modal */}
+      <AnimatePresence>
+        {isModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closeModal}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800 capitalize">
+                  Adicionar {modalType === 'earning' ? 'Ganho' : 
+                            modalType === 'expense' ? 'Despesa' : 
+                            modalType === 'loan' ? 'Empréstimo' : 'Cooperativa'}
+                </h3>
+                <button onClick={closeModal} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleAddTransaction} className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+                {/* Data - First field for Earning */}
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Data</label>
+                  <input 
+                    type="date" 
+                    required
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                {/* Category - For Earning, Expense, Loan, Cooperative or Investment */}
+                {(modalType === 'earning' || modalType === 'expense' || modalType === 'loan' || modalType === 'cooperative' || modalType === 'investment') && (
+                  <div className="space-y-4">
+                    <div className="space-y-1">
+                      <label className="text-sm font-semibold text-slate-600">
+                        {modalType === 'loan' ? 'Tipo de Transação' : 
+                         modalType === 'earning' ? 'Tipo de Ganho' : 
+                         modalType === 'expense' ? 'Tipo de Despesa' : 
+                         modalType === 'investment' ? 'Tipo de Operação' : 'Tipo de Movimentação'}
+                      </label>
+                      <select
+                        required
+                        value={category}
+                        onChange={(e) => {
+                          setCategory(e.target.value);
+                          if (modalType === 'expense' && e.target.value !== 'Fixa') {
+                            setSelectedDebtId(null);
+                          }
+                        }}
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white"
+                      >
+                        <option value="" disabled>Selecione o tipo</option>
+                        {modalType === 'earning' ? (
+                          <>
+                            <option value="Lotação">Lotação</option>
+                            <option value="Cartões">Cartões</option>
+                            <option value="Empréstimo">Empréstimo</option>
+                            <option value="Rendimento">Rendimento</option>
+                            <option value="Outros">Outros</option>
+                          </>
+                        ) : modalType === 'expense' ? (
+                          <>
+                            <option value="Gasolina">Gasolina</option>
+                            <option value="Mercado">Mercado</option>
+                            <option value="Fixa">Fixa</option>
+                            <option value="Variável">Variável</option>
+                            <option value="Comida">Comida</option>
+                          </>
+                        ) : modalType === 'loan' ? (
+                          <>
+                            <option value="Emprestado">Empréstimo</option>
+                            <option value="Recebimento">Recebimento</option>
+                          </>
+                        ) : modalType === 'cooperative' ? (
+                          <>
+                            <option value="Entrada">Entrada</option>
+                            <option value="Saída">Saída</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="Investimento">Investimento</option>
+                            <option value="Resgate">Resgate</option>
+                          </>
+                        )}
+                      </select>
+                    </div>
+
+                    {modalType === 'expense' && category === 'Fixa' && (
+                      <div className="space-y-1">
+                        <label className="text-sm font-semibold text-slate-600">Vincular Dívida Pendente</label>
+                        <select
+                          value={selectedDebtId || ''}
+                          onChange={(e) => {
+                            const debtId = e.target.value;
+                            setSelectedDebtId(debtId);
+                            const debt = debts.find(d => d.id === debtId);
+                            if (debt) {
+                              setDescription(debt.description);
+                              setAmount(debt.amount.toString());
+                            }
+                          }}
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white"
+                        >
+                          <option value="">Nenhuma dívida selecionada</option>
+                          {debts.filter(d => !d.isPaid && d.month === format(parseISO(date), 'yyyy-MM')).map(d => (
+                            <option key={d.id} value={d.id}>{d.description} - {formatCurrency(d.amount)}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {modalType === 'investment' && category && (
+                      <div className="space-y-1">
+                        <label className="text-sm font-semibold text-slate-600">Ativo</label>
+                        <select
+                          required
+                          value={subCategory}
+                          onChange={(e) => setSubCategory(e.target.value)}
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white"
+                        >
+                          <option value="" disabled>Selecione o ativo</option>
+                          <option value="CDB">CDB</option>
+                          <option value="Tesouro">Tesouro</option>
+                          <option value="Caixinha">Caixinha</option>
+                          <option value="Cartão">Cartão</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Person Name - Only for Loan or Earning:Empréstimo */}
+                {(modalType === 'loan' || (modalType === 'earning' && category === 'Empréstimo')) && (
+                  <div className="space-y-1">
+                    <label className="text-sm font-semibold text-slate-600">Nome da Pessoa</label>
+                    <div className="relative">
+                      <Users className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                      <input 
+                        type="text" 
+                        required
+                        value={personName}
+                        onChange={(e) => setPersonName(e.target.value)}
+                        placeholder="Nome da pessoa"
+                        className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Value */}
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">
+                    {modalType === 'loan' && category === 'Recebimento' ? 'Valor do Recebimento (R$)' : 
+                     modalType === 'loan' ? 'Valor Emprestado (R$)' : 'Valor (R$)'}
+                  </label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="number" 
+                      step="0.01"
+                      required
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                {/* Interest and Total - Only for Loan (Emprestado) */}
+                {modalType === 'loan' && category === 'Emprestado' && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="text-sm font-semibold text-slate-600">Valor do Juros (R$)</label>
+                      <div className="relative">
+                        <TrendingUp className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                        <input 
+                          type="number" 
+                          step="0.01"
+                          required
+                          value={interestAmount}
+                          onChange={(e) => setInterestAmount(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-sm font-semibold text-slate-600">Valor Total a Receber (R$)</label>
+                      <div className="relative">
+                        <Wallet className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                        <input 
+                          type="number" 
+                          step="0.01"
+                          readOnly
+                          value={totalToReceive}
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-500 outline-none cursor-not-allowed"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                      <input 
+                        type="checkbox" 
+                        id="isInstallment"
+                        checked={isInstallment}
+                        onChange={(e) => setIsInstallment(e.target.checked)}
+                        className="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <label htmlFor="isInstallment" className="text-sm font-bold text-slate-700 cursor-pointer">Vai ser parcelado?</label>
+                    </div>
+
+                    {isInstallment && (
+                      <div className="space-y-1">
+                        <label className="text-sm font-semibold text-slate-600">Quantas parcelas?</label>
+                        <input 
+                          type="number" 
+                          required
+                          value={installmentsCount}
+                          onChange={(e) => setInstallmentsCount(e.target.value)}
+                          placeholder="Ex: 10"
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <label className="text-sm font-semibold text-slate-600">Data de Vencimento</label>
+                      <div className="relative">
+                        <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                        <input 
+                          type="date" 
+                          required
+                          value={dueDate}
+                          onChange={(e) => setDueDate(e.target.value)}
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Payment History - Only for Loan (Recebimento) */}
+                {modalType === 'loan' && category === 'Recebimento' && personName && (
+                  <div className="space-y-2">
+                    <label className="text-sm font-bold text-slate-400 uppercase tracking-widest">Parcelas Pagas</label>
+                    <div className="bg-slate-50 rounded-2xl border border-slate-100 divide-y divide-slate-100 overflow-hidden">
+                      {(() => {
+                        const personPayments = transactions
+                          .filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName?.trim().toLowerCase() === personName.trim().toLowerCase())
+                          .sort((a, b) => parseISO(a.date).getTime() - parseISO(b.date).getTime());
+                        
+                        if (personPayments.length === 0) {
+                          return <p className="p-4 text-xs text-slate-400 text-center italic">Nenhuma parcela paga ainda.</p>;
+                        }
+                        return personPayments.map((p, idx) => (
+                          <div key={p.id} className="p-3 flex justify-between items-center text-xs">
+                            <span className="font-bold text-slate-600">Parcela {p.installmentNumber || idx + 1}</span>
+                            <span className="text-slate-400">{format(parseISO(p.date), "dd/MM/yyyy")}</span>
+                            <span className="font-bold text-emerald-600">{formatCurrency(p.amount)}</span>
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  </div>
+                )}
+
+                {/* Description */}
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Descrição</label>
+                  <input 
+                    type="text" 
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={(modalType === 'earning' || modalType === 'expense' || modalType === 'loan' || modalType === 'cooperative' || modalType === 'investment') ? "Observação opcional" : "Aluguel, Mercado..."}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <button 
+                  type="submit"
+                  className={cn(
+                    "w-full py-4 rounded-2xl font-bold text-white shadow-lg transition-all active:scale-[0.98] mt-4",
+                    modalType === 'earning' ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-200" :
+                    modalType === 'expense' ? "bg-rose-500 hover:bg-rose-600 shadow-rose-200" :
+                    modalType === 'loan' ? "bg-amber-500 hover:bg-amber-600 shadow-amber-200" :
+                    "bg-indigo-500 hover:bg-indigo-600 shadow-indigo-200"
+                  )}
+                >
+                  Confirmar
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Initial Balance Modal */}
+      <AnimatePresence>
+        {isInitialBalanceModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsInitialBalanceModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-sm rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">Ajustar Saldo Inicial</h3>
+                <button onClick={() => setIsInitialBalanceModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <p className="text-sm text-slate-500">
+                  Defina o saldo que você já possuía antes de começar a registrar as transações no sistema.
+                </p>
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Saldo Inicial (R$)</label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="number" 
+                      step="0.01"
+                      value={initialBalance}
+                      onChange={(e) => setInitialBalance(parseFloat(e.target.value) || 0)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+
+                <button 
+                  onClick={() => setIsInitialBalanceModalOpen(false)}
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                >
+                  Salvar Saldo
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Initial Loan Balance Modal */}
+      <AnimatePresence>
+        {isInitialLoanBalanceModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsInitialLoanBalanceModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-sm rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">Pendências Anteriores</h3>
+                <button onClick={() => setIsInitialLoanBalanceModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <p className="text-sm text-slate-500">
+                  Defina o valor total de empréstimos que você já tinha "na rua" antes de começar a usar o sistema.
+                </p>
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Pendências Iniciais (R$)</label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="number" 
+                      step="0.01"
+                      value={initialLoanBalance}
+                      onChange={(e) => setInitialLoanBalance(parseFloat(e.target.value) || 0)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+
+                <button 
+                  onClick={() => setIsInitialLoanBalanceModalOpen(false)}
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-amber-500 hover:bg-amber-600 shadow-lg shadow-amber-200 transition-all active:scale-[0.98] mt-4"
+                >
+                  Salvar Pendências
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Debt Modal */}
+      <AnimatePresence>
+        {isDebtModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsDebtModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">Adicionar Dívida</h3>
+                <button onClick={() => setIsDebtModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleAddDebt} className="p-6 space-y-4">
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Descrição</label>
+                  <input 
+                    type="text" 
+                    required
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Ex: Aluguel, Internet..."
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Valor (R$)</label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="number" 
+                      step="0.01"
+                      required
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Data de Vencimento</label>
+                  <input 
+                    type="date" 
+                    required
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Recorrência (Meses)</label>
+                  <select
+                    value={debtRecurrence}
+                    onChange={(e) => setDebtRecurrence(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all bg-white"
+                  >
+                    <option value="0">Sem recorrência</option>
+                    <option value="1">Mensal (12 meses)</option>
+                    <option value="2">Bimestral (6 meses)</option>
+                    <option value="3">Trimestral (4 meses)</option>
+                    <option value="6">Semestral (2 meses)</option>
+                    <option value="12">Anual (1 vez)</option>
+                  </select>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    * Se selecionado, o sistema gerará automaticamente as dívidas para os próximos meses.
+                  </p>
+                </div>
+
+                <button 
+                  type="submit"
+                  className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold text-lg hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 mt-4"
+                >
+                  Salvar Dívida
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
