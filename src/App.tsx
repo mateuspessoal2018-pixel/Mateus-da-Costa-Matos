@@ -192,7 +192,7 @@ export default function App() {
       .reduce((acc, t) => acc + t.amount, 0);
       
     const loansProfitToday = todayTransactions
-      .filter(t => t.type === 'loan' && t.category === 'Lucro Empréstimo')
+      .filter(t => t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros'))
       .reduce((acc, t) => acc + t.amount, 0);
 
     const loansInterestToday = todayTransactions
@@ -251,7 +251,7 @@ export default function App() {
         if (t.type === 'earning') return acc + t.amount;
         if (t.type === 'expense') return acc - t.amount;
         if (t.type === 'loan') {
-          if (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo') return acc + t.amount;
+          if (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros') return acc + t.amount;
           if (t.category === 'Emprestado') return acc - t.amount;
         }
         if (t.type === 'cooperative') {
@@ -270,10 +270,18 @@ export default function App() {
     const lucroDoDia = earnings - expenses;
     const dinheiroDisponivel = saldoAnterior + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
 
-    const allLoans = transactions.filter(t => t.type === 'loan');
-    const globalEmprestado = allLoans.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount + (t.interestAmount || 0), 0);
-    const globalRecebido = allLoans.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
-      transactions.filter(t => t.type === 'earning' && t.category === 'Empréstimo').reduce((acc, t) => acc + t.amount, 0);
+    const allTransactionsUntilTarget = transactions.filter(t => {
+      const tDate = parseISO(t.date);
+      tDate.setHours(0, 0, 0, 0);
+      const todayDate = new Date(targetDate);
+      todayDate.setHours(0, 0, 0, 0);
+      return tDate <= todayDate;
+    });
+
+    const allLoansUntilTarget = allTransactionsUntilTarget.filter(t => t.type === 'loan');
+    const globalEmprestado = allLoansUntilTarget.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount + (t.interestAmount || 0), 0);
+    const globalRecebido = allLoansUntilTarget.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
+      allTransactionsUntilTarget.filter(t => t.type === 'earning' && t.category === 'Empréstimo').reduce((acc, t) => acc + t.amount, 0);
     const pendenciasEmprest = initialLoanBalance + globalEmprestado - globalRecebido;
 
     const saldoDoDia = dinheiroDisponivel + pendenciasEmprest;
@@ -330,6 +338,10 @@ export default function App() {
         const amountWithInterest = t.amount + (t.interestAmount || 0);
         peopleMap[name].pending += amountWithInterest;
         peopleMap[name].totalLent += amountWithInterest;
+      } else if (t.type === 'loan' && t.category === 'Recebimento de Juros') {
+        // Interest only payment doesn't reduce pending principal+interest
+        peopleMap[name].totalPaid += t.amount;
+        peopleMap[name].lastPaymentDate = t.date;
       } else {
         // It's a repayment (loan:Recebimento, loan:Lucro Empréstimo, or earning:Empréstimo)
         peopleMap[name].pending -= t.amount;
@@ -358,10 +370,10 @@ export default function App() {
     const totalPendente = initialLoanBalance + totalPendenteCalculated;
 
     const totalEmprestado = loanTransactions.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount, 0);
-    const totalRecebido = loanTransactions.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
+    const totalRecebido = loanTransactions.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros').reduce((acc, t) => acc + t.amount, 0) +
       earningLoanRepayments.reduce((acc, t) => acc + t.amount, 0);
     const totalLucro = loanTransactions.reduce((acc, t) => {
-      if (t.category === 'Lucro Empréstimo') return acc + t.amount;
+      if (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros') return acc + t.amount;
       if (t.category === 'Emprestado') return acc + (t.interestAmount || 0);
       return acc;
     }, 0) + earningLoanRepayments.reduce((acc, t) => acc + t.amount, 0);
@@ -564,7 +576,11 @@ export default function App() {
 
     const transactionData = {
       description: description || (
-        modalType === 'loan' ? (category === 'Recebimento' ? 'Recebimento' : 'Empréstimo') :
+        modalType === 'loan' ? (
+          category === 'Recebimento' ? 'Recebimento' : 
+          category === 'Recebimento de Juros' ? 'Recebimento de Juros' : 
+          'Empréstimo'
+        ) :
         modalType === 'earning' ? (category === 'Empréstimo' ? 'Lucro Empréstimo' : 'Ganho') : 
         modalType === 'expense' ? 'Despesa' : 
         modalType === 'cooperative' ? 'Cooperativa' : 
@@ -1782,7 +1798,6 @@ export default function App() {
                 {(() => {
                   const filtered = transactions.filter(t => {
                     const tDate = parseISO(t.date);
-                    const matchesType = t.type === reportType || (reportType === 'loan' && t.type === 'earning' && t.category === 'Empréstimo');
                     const matchesYear = tDate.getFullYear().toString() === reportYear;
                     const matchesMonth = (tDate.getMonth() + 1).toString().padStart(2, '0') === reportMonth;
                     const matchesSearch = reportSearch === '' || 
@@ -1790,10 +1805,23 @@ export default function App() {
                       (t.description && t.description.toLowerCase().includes(reportSearch.toLowerCase())) ||
                       (t.category && t.category.toLowerCase().includes(reportSearch.toLowerCase()));
                     
-                    return matchesType && matchesYear && matchesMonth && matchesSearch;
+                    if (!matchesYear || !matchesMonth || !matchesSearch) return false;
+
+                    if (reportType === 'earning') {
+                      return t.type === 'earning' || 
+                             (t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros' || (t.category === 'Emprestado' && t.interestAmount && t.interestAmount > 0)));
+                    }
+                    if (reportType === 'loan') {
+                      return t.type === 'loan' || (t.type === 'earning' && t.category === 'Empréstimo');
+                    }
+                    return t.type === reportType;
                   });
                   
                   const total = filtered.reduce((acc, t) => {
+                    if (reportType === 'earning') {
+                      if (t.type === 'loan' && t.category === 'Emprestado') return acc + (t.interestAmount || 0);
+                      return acc + t.amount;
+                    }
                     if (reportType === 'loan') {
                       return acc + (t.category === 'Emprestado' ? -t.amount : t.amount);
                     }
@@ -1806,7 +1834,7 @@ export default function App() {
                   // Specific Loan Stats
                   let loanProfit = 0;
                   let totalLent = 0;
-                  let repaymentCount = 0;
+                  let totalReceived = 0;
                   
                   if (reportType === 'loan') {
                     filtered.forEach(t => {
@@ -1814,15 +1842,27 @@ export default function App() {
                         totalLent += t.amount;
                         loanProfit += (t.interestAmount || 0);
                       } else if (t.category === 'Recebimento' || (t.type === 'earning' && t.category === 'Empréstimo')) {
-                        repaymentCount += 1;
+                        totalReceived += t.amount;
+                      } else if (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros') {
+                        loanProfit += t.amount;
+                        totalReceived += t.amount;
                       }
                     });
                   }
 
                   // Group by category
                   const byCategory = filtered.reduce((acc, t) => {
-                    const cat = t.category || 'Outros';
-                    acc[cat] = (acc[cat] || 0) + t.amount;
+                    let cat = t.category || 'Outros';
+                    let amt = t.amount;
+
+                    if (reportType === 'earning') {
+                      if (t.type === 'loan') {
+                        cat = 'Empréstimo';
+                        amt = t.category === 'Emprestado' ? (t.interestAmount || 0) : t.amount;
+                      }
+                    }
+
+                    acc[cat] = (acc[cat] || 0) + amt;
                     return acc;
                   }, {} as Record<string, number>);
 
@@ -1845,38 +1885,35 @@ export default function App() {
 
                   return (
                     <>
-                      <div className="bg-slate-900 p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
-                        <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full -mr-32 -mt-32 blur-3xl" />
-                        <div className="relative z-10">
-                          <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mb-2">
-                            Total {reportType === 'earning' ? 'Ganhos' : 
-                                   reportType === 'expense' ? 'Despesas' : 
-                                   reportType === 'loan' ? 'Empréstimos' : 'Investimentos'} - {reportMonth}/{reportYear}
-                          </p>
-                          <h3 className="text-5xl font-black tracking-tighter">
-                            {formatCurrency(total)}
-                          </h3>
+                      {reportType !== 'loan' && (
+                        <div className="bg-slate-900 p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
+                          <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full -mr-32 -mt-32 blur-3xl" />
+                          <div className="relative z-10">
+                            <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mb-2">
+                              Total {reportType === 'earning' ? 'Ganhos' : 
+                                     reportType === 'expense' ? 'Despesas' : 
+                                     reportType === 'loan' ? 'Empréstimos' : 'Investimentos'} - {reportMonth}/{reportYear}
+                            </p>
+                            <h3 className="text-5xl font-black tracking-tighter">
+                              {formatCurrency(total)}
+                            </h3>
+                          </div>
                         </div>
-                      </div>
+                      )}
 
                       {reportType === 'loan' && (
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                           <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Lucro Estimado (Juros)</p>
-                            <p className="text-xl font-black text-emerald-600">{formatCurrency(loanProfit)}</p>
-                            {totalLent > 0 && (
-                              <p className="text-[10px] text-slate-400 font-bold mt-1">
-                                {((loanProfit / totalLent) * 100).toFixed(1)}% sobre o valor emprestado
-                              </p>
-                            )}
-                          </div>
-                          <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Emprestado no Mês</p>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Emprestado</p>
                             <p className="text-xl font-black text-rose-600">{formatCurrency(totalLent)}</p>
                           </div>
                           <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Qtd. de Recebimentos</p>
-                            <p className="text-xl font-black text-indigo-600">{repaymentCount}</p>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Lucro de Empréstimos</p>
+                            <p className="text-xl font-black text-emerald-600">{formatCurrency(loanProfit)}</p>
+                          </div>
+                          <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total de Recebimentos</p>
+                            <p className="text-xl font-black text-indigo-600">{formatCurrency(totalReceived)}</p>
                           </div>
                         </div>
                       )}
@@ -2297,6 +2334,7 @@ export default function App() {
                           <>
                             <option value="Emprestado">Empréstimo</option>
                             <option value="Recebimento">Recebimento</option>
+                            <option value="Recebimento de Juros">Recebimento de Juros (Apenas Juros)</option>
                           </>
                         ) : modalType === 'cooperative' ? (
                           <>
@@ -2378,6 +2416,7 @@ export default function App() {
                 <div className="space-y-1">
                   <label className="text-sm font-semibold text-slate-600">
                     {modalType === 'loan' && category === 'Recebimento' ? 'Valor do Recebimento (R$)' : 
+                     modalType === 'loan' && category === 'Recebimento de Juros' ? 'Valor do Juros Recebido (R$)' :
                      modalType === 'loan' ? 'Valor Emprestado (R$)' : 'Valor (R$)'}
                   </label>
                   <div className="relative">
@@ -2392,6 +2431,11 @@ export default function App() {
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                     />
                   </div>
+                  {modalType === 'loan' && category === 'Recebimento de Juros' && (
+                    <p className="text-[10px] text-amber-600 font-bold mt-1">
+                      * Este lançamento registra apenas o lucro do juros. O saldo devedor principal da pessoa não será reduzido.
+                    </p>
+                  )}
                 </div>
 
                 {/* Interest and Total - Only for Loan (Emprestado) */}
