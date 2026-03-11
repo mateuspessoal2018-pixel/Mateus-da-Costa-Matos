@@ -56,6 +56,8 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error' | 'idle'>('idle');
   const [lastError, setLastError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
+  const [selectedDailyDate, setSelectedDailyDate] = useState(format(new Date(), 'yyyy-MM-dd'));
 
   // Supabase Sync Logic
   React.useEffect(() => {
@@ -182,8 +184,8 @@ export default function App() {
 
   const today = new Date();
 
-  const dailyStats = useMemo(() => {
-    const todayTransactions = transactions.filter(t => isSameDay(parseISO(t.date), today));
+  const getFinancialStats = (targetDate: Date) => {
+    const todayTransactions = transactions.filter(t => isSameDay(parseISO(t.date), targetDate));
     
     const earningsBase = todayTransactions
       .filter(t => t.type === 'earning')
@@ -197,7 +199,6 @@ export default function App() {
       .filter(t => t.type === 'loan' && t.category === 'Emprestado')
       .reduce((acc, t) => acc + (t.interestAmount || 0), 0);
 
-    // Earnings now includes manual earnings, manual loan profits, and accrued interest from new loans
     const earnings = earningsBase + loansProfitToday + loansInterestToday;
       
     const expenses = todayTransactions
@@ -216,7 +217,6 @@ export default function App() {
       .filter(t => t.type === 'investment')
       .reduce((acc, t) => acc + t.amount, 0);
 
-    // Specific categories for today
     const loansIn = todayTransactions
       .filter(t => t.type === 'loan' && t.category === 'Recebimento')
       .reduce((acc, t) => acc + t.amount, 0);
@@ -238,11 +238,10 @@ export default function App() {
       .filter(t => t.type === 'investment' && t.category === 'Investimento')
       .reduce((acc, t) => acc + t.amount, 0);
 
-    // Global Stats
     const allTransactionsBeforeToday = transactions.filter(t => {
       const tDate = parseISO(t.date);
       tDate.setHours(0, 0, 0, 0);
-      const todayDate = new Date(today);
+      const todayDate = new Date(targetDate);
       todayDate.setHours(0, 0, 0, 0);
       return tDate < todayDate;
     });
@@ -269,13 +268,8 @@ export default function App() {
 
     const saldoAnterior = initialBalance + calculateBalance(allTransactionsBeforeToday);
     const lucroDoDia = earnings - expenses;
-    
-    // Dinheiro Disponível = Saldo Anterior + (Earnings excluding non-cash interest) - expenses + loansIn + Coop. Entrada + ResgateInvest - Emprestado - Coop. Saída - Investimento
-    // We use earningsBase + loansProfitToday because those are the cash parts of earnings.
     const dinheiroDisponivel = saldoAnterior + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
 
-    // Pendências Emprét. = Initial Loan Balance + Global (Total Emprestado + Juros - Total Recebido)
-    // We also include 'earning' type with 'Empréstimo' category as a repayment if it exists
     const allLoans = transactions.filter(t => t.type === 'loan');
     const globalEmprestado = allLoans.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount + (t.interestAmount || 0), 0);
     const globalRecebido = allLoans.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
@@ -283,8 +277,6 @@ export default function App() {
     const pendenciasEmprest = initialLoanBalance + globalEmprestado - globalRecebido;
 
     const saldoDoDia = dinheiroDisponivel + pendenciasEmprest;
-
-    // Balance is earnings - expenses (loans and coop are excluded per user request)
     const balance = earnings - expenses;
 
     return { 
@@ -292,7 +284,10 @@ export default function App() {
       saldoDoDia, dinheiroDisponivel, pendenciasEmprest, lucroDoDia, saldoAnterior,
       loansIn, loansOut, coopIn, coopOut, investIn, investOut
     };
-  }, [transactions]);
+  };
+
+  const dashboardStats = useMemo(() => getFinancialStats(new Date()), [transactions, initialBalance, initialLoanBalance]);
+  const dailyStats = useMemo(() => getFinancialStats(parseISO(selectedDailyDate)), [transactions, initialBalance, initialLoanBalance, selectedDailyDate]);
 
   const loanStats = useMemo(() => {
     const loanTransactions = transactions.filter(t => t.type === 'loan');
@@ -464,32 +459,83 @@ export default function App() {
     e.preventDefault();
     if (!amount || !description || !date) return;
 
-    const baseDate = parseISO(date);
-    const monthsCount = parseInt(debtRecurrence) || 1;
-    const newDebts: Debt[] = [];
+    if (editingDebtId) {
+      setDebts(prev => {
+        const updatedDebts = prev.map(d => d.id === editingDebtId ? {
+          ...d,
+          description,
+          amount: parseFloat(amount),
+          dueDate: date,
+          recurrenceMonths: parseInt(debtRecurrence) || 1,
+          month: format(parseISO(date), 'yyyy-MM')
+        } : d);
 
-    for (let i = 0; i < monthsCount; i++) {
-      const d = new Date(baseDate);
-      d.setMonth(d.getMonth() + i);
-      
-      const debt: Debt = {
-        id: crypto.randomUUID(),
-        description: monthsCount > 1 ? `${description} (${i + 1}/${monthsCount})` : description,
-        amount: parseFloat(amount),
-        dueDate: format(d, 'yyyy-MM-dd'),
-        recurrenceMonths: 1,
-        isPaid: false,
-        month: format(d, 'yyyy-MM')
-      };
-      newDebts.push(debt);
+        const monthsCount = parseInt(debtRecurrence) || 1;
+        if (monthsCount > 1) {
+          const baseDate = parseISO(date);
+          const additionalDebts: Debt[] = [];
+          for (let i = 1; i < monthsCount; i++) {
+            const d = new Date(baseDate);
+            d.setMonth(d.getMonth() + i);
+            
+            const debt: Debt = {
+              id: crypto.randomUUID(),
+              description: `${description} (${i + 1}/${monthsCount})`,
+              amount: parseFloat(amount),
+              dueDate: format(d, 'yyyy-MM-dd'),
+              recurrenceMonths: 1,
+              isPaid: false,
+              month: format(d, 'yyyy-MM')
+            };
+            additionalDebts.push(debt);
+          }
+          return [...additionalDebts, ...updatedDebts];
+        }
+        return updatedDebts;
+      });
+    } else {
+      const baseDate = parseISO(date);
+      const monthsCount = parseInt(debtRecurrence) || 1;
+      const newDebts: Debt[] = [];
+
+      for (let i = 0; i < monthsCount; i++) {
+        const d = new Date(baseDate);
+        d.setMonth(d.getMonth() + i);
+        
+        const debt: Debt = {
+          id: crypto.randomUUID(),
+          description: monthsCount > 1 ? `${description} (${i + 1}/${monthsCount})` : description,
+          amount: parseFloat(amount),
+          dueDate: format(d, 'yyyy-MM-dd'),
+          recurrenceMonths: 1,
+          isPaid: false,
+          month: format(d, 'yyyy-MM')
+        };
+        newDebts.push(debt);
+      }
+
+      setDebts([...newDebts, ...debts]);
     }
 
-    setDebts([...newDebts, ...debts]);
     setIsDebtModalOpen(false);
+    setEditingDebtId(null);
     setAmount('');
     setDescription('');
     setDate(format(new Date(), 'yyyy-MM-dd'));
     setDebtRecurrence('1');
+  };
+
+  const deleteDebt = (id: string) => {
+    setDebts(prev => prev.filter(d => d.id !== id));
+  };
+
+  const startEditDebt = (d: Debt) => {
+    setEditingDebtId(d.id);
+    setDescription(d.description);
+    setAmount(d.amount.toString());
+    setDate(d.dueDate);
+    setDebtRecurrence(d.recurrenceMonths?.toString() || '1');
+    setIsDebtModalOpen(true);
   };
 
   const deleteTransaction = (id: string) => {
@@ -790,10 +836,10 @@ export default function App() {
               >
                 <div className="flex justify-between items-start mb-4">
                   <span className="text-sm font-medium text-slate-500 uppercase tracking-wider">Saldo do Dia</span>
-                  <Wallet className={cn("w-5 h-5", dailyStats.balance >= 0 ? "text-emerald-500" : "text-rose-500")} />
+                  <Wallet className={cn("w-5 h-5", dashboardStats.balance >= 0 ? "text-emerald-500" : "text-rose-500")} />
                 </div>
-                <div className={cn("text-2xl font-bold", dailyStats.balance >= 0 ? "text-emerald-600" : "text-rose-600")}>
-                  {formatCurrency(dailyStats.balance)}
+                <div className={cn("text-2xl font-bold", dashboardStats.balance >= 0 ? "text-emerald-600" : "text-rose-600")}>
+                  {formatCurrency(dashboardStats.balance)}
                 </div>
               </motion.div>
 
@@ -808,7 +854,7 @@ export default function App() {
                   <TrendingUp className="text-blue-500 w-5 h-5" />
                 </div>
                 <div className="text-2xl font-bold text-blue-600">
-                  {formatCurrency(dailyStats.earnings)}
+                  {formatCurrency(dashboardStats.earnings)}
                 </div>
               </motion.div>
 
@@ -823,7 +869,7 @@ export default function App() {
                   <TrendingDown className="text-blue-500 w-5 h-5" />
                 </div>
                 <div className="text-2xl font-bold text-blue-600">
-                  {formatCurrency(dailyStats.expenses)}
+                  {formatCurrency(dashboardStats.expenses)}
                 </div>
               </motion.div>
             </section>
@@ -1130,9 +1176,16 @@ export default function App() {
                 <h2 className="text-2xl font-bold text-slate-800">Saldo Diário</h2>
                 <p className="text-slate-500 text-sm">Resumo detalhado do seu fluxo de caixa</p>
               </div>
-              <div className="bg-white px-4 py-2 rounded-2xl shadow-sm border border-slate-100 flex items-center gap-2 text-sm font-medium text-slate-600">
-                <Calendar className="w-4 h-4 text-indigo-500" />
-                {format(today, "d 'de' MMMM", { locale: ptBR })}
+              <div className="flex items-center gap-3">
+                <div className="bg-white px-4 py-2 rounded-2xl shadow-sm border border-slate-100 flex items-center gap-2 text-sm font-medium text-slate-600">
+                  <Calendar className="w-4 h-4 text-indigo-500" />
+                  <input 
+                    type="date"
+                    value={selectedDailyDate}
+                    onChange={(e) => setSelectedDailyDate(e.target.value)}
+                    className="bg-transparent border-none outline-none text-slate-800 font-bold cursor-pointer"
+                  />
+                </div>
               </div>
             </div>
 
@@ -2065,8 +2118,22 @@ export default function App() {
                                 <p className="text-xs text-slate-400">Vence em {format(parseISO(d.dueDate), "d 'de' MMMM", { locale: ptBR })}</p>
                               </div>
                             </div>
-                            <div className="flex items-center gap-4">
-                              <span className="font-black text-rose-600">{formatCurrency(d.amount)}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-black text-rose-600 mr-2">{formatCurrency(d.amount)}</span>
+                              <button 
+                                onClick={() => startEditDebt(d)}
+                                className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                title="Editar"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button 
+                                onClick={() => deleteDebt(d.id)}
+                                className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                title="Excluir"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
                               <button 
                                 onClick={() => {
                                   setModalType('expense');
@@ -2076,7 +2143,7 @@ export default function App() {
                                   setSelectedDebtId(d.id);
                                   setIsModalOpen(true);
                                 }}
-                                className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-bold hover:bg-emerald-100 transition-colors"
+                                className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-bold hover:bg-emerald-100 transition-colors ml-2"
                               >
                                 Pagar
                               </button>
@@ -2106,7 +2173,16 @@ export default function App() {
                                 <p className="text-xs text-slate-400">Pago em {d.paidDate ? format(parseISO(d.paidDate), "d/MM/yyyy") : '-'}</p>
                               </div>
                             </div>
-                            <span className="font-black text-slate-400">{formatCurrency(d.amount)}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-black text-slate-400 mr-2">{formatCurrency(d.amount)}</span>
+                              <button 
+                                onClick={() => deleteDebt(d.id)}
+                                className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                title="Excluir"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -2567,7 +2643,7 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setIsDebtModalOpen(false)}
+              onClick={() => { setIsDebtModalOpen(false); setEditingDebtId(null); }}
               className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
             />
             <motion.div 
@@ -2577,8 +2653,8 @@ export default function App() {
               className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
             >
               <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-                <h3 className="text-xl font-bold text-slate-800">Adicionar Dívida</h3>
-                <button onClick={() => setIsDebtModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                <h3 className="text-xl font-bold text-slate-800">{editingDebtId ? 'Editar Dívida' : 'Adicionar Dívida'}</h3>
+                <button onClick={() => { setIsDebtModalOpen(false); setEditingDebtId(null); }} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
                   <X className="w-5 h-5 text-slate-500" />
                 </button>
               </div>
@@ -2635,7 +2711,9 @@ export default function App() {
                     className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    * O sistema gerará uma parcela para cada mês, começando pela data de vencimento selecionada.
+                    {editingDebtId 
+                      ? "* Se aumentar a recorrência, novas parcelas serão geradas a partir desta data."
+                      : "* O sistema gerará uma parcela para cada mês, começando pela data de vencimento selecionada."}
                   </p>
                 </div>
 
@@ -2643,7 +2721,7 @@ export default function App() {
                   type="submit"
                   className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold text-lg hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 mt-4"
                 >
-                  Salvar Dívida
+                  {editingDebtId ? 'Salvar Alterações' : 'Salvar Dívida'}
                 </button>
               </form>
             </motion.div>
