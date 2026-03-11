@@ -19,7 +19,9 @@ import {
   CreditCard,
   Search,
   Calculator,
-  CheckCircle
+  CheckCircle,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, isSameDay, parseISO } from 'date-fns';
@@ -53,6 +55,7 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error' | 'idle'>('idle');
   const [lastError, setLastError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   // Supabase Sync Logic
   React.useEffect(() => {
@@ -489,13 +492,31 @@ export default function App() {
     setDebtRecurrence('1');
   };
 
+  const deleteTransaction = (id: string) => {
+    setTransactions(prev => prev.filter(t => t.id !== id));
+  };
+
+  const startEditTransaction = (t: Transaction) => {
+    setEditingId(t.id);
+    setModalType(t.type);
+    setDescription(t.description);
+    setAmount(t.amount.toString());
+    setDate(t.date);
+    setCategory(t.category || '');
+    setPersonName(t.personName || '');
+    setInterestAmount(t.interestAmount?.toString() || '');
+    setTotalToReceive(t.totalToReceive?.toString() || '');
+    setIsInstallment(t.isInstallment || false);
+    setInstallmentsCount(t.installmentsCount?.toString() || '');
+    setDueDate(t.dueDate || '');
+    setIsModalOpen(true);
+  };
+
   const handleAddTransaction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalType || !amount) return;
 
-    const newTransaction: Transaction = {
-      id: crypto.randomUUID(),
-      type: modalType,
+    const transactionData = {
       description: description || (
         modalType === 'loan' ? (category === 'Recebimento' ? 'Recebimento' : 'Empréstimo') :
         modalType === 'earning' ? (category === 'Empréstimo' ? 'Lucro Empréstimo' : 'Ganho') : 
@@ -515,13 +536,25 @@ export default function App() {
       dueDate: modalType === 'loan' && category === 'Emprestado' ? dueDate : undefined,
     };
 
-    if (modalType === 'loan' && category === 'Recebimento' && personName) {
-      const personPayments = transactions.filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName === personName);
-      newTransaction.installmentNumber = personPayments.length + 1;
-    }
+    if (editingId) {
+      setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...transactionData } : t));
+    } else {
+      const newTransaction: Transaction = {
+        id: crypto.randomUUID(),
+        type: modalType,
+        ...transactionData
+      };
 
-    if (modalType === 'investment' && subCategory) {
-      newTransaction.description = `${category}: ${subCategory}${description ? ' - ' + description : ''}`;
+      if (modalType === 'loan' && category === 'Recebimento' && personName) {
+        const personPayments = transactions.filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName === personName);
+        newTransaction.installmentNumber = personPayments.length + 1;
+      }
+
+      if (modalType === 'investment' && subCategory) {
+        newTransaction.description = `${category}: ${subCategory}${description ? ' - ' + description : ''}`;
+      }
+
+      setTransactions([newTransaction, ...transactions]);
     }
 
     if (selectedDebtId) {
@@ -529,7 +562,6 @@ export default function App() {
       setSelectedDebtId(null);
     }
 
-    setTransactions([newTransaction, ...transactions]);
     closeModal();
   };
 
@@ -543,6 +575,7 @@ export default function App() {
 
   const closeModal = () => {
     setIsModalOpen(false);
+    setEditingId(null);
     setModalType(null);
     setDescription('');
     setAmount('');
@@ -1051,18 +1084,34 @@ export default function App() {
                           </p>
                         </div>
                       </div>
-                      <div className={cn(
-                        "font-bold",
-                        (t.type === 'earning' || 
-                         (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
-                         (t.type === 'cooperative' && t.category === 'Entrada') ||
-                         (t.type === 'investment' && t.category === 'ResgateInvest')) ? "text-emerald-600" : "text-rose-600"
-                      )}>
-                        {(t.type === 'earning' || 
-                          (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
-                          (t.type === 'cooperative' && t.category === 'Entrada') ||
-                          (t.type === 'investment' && t.category === 'ResgateInvest')) ? '+' : '-'} {formatCurrency(t.amount)}
-                      </div>
+                        <div className={cn(
+                          "font-bold text-right",
+                          (t.type === 'earning' || 
+                           (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
+                           (t.type === 'cooperative' && t.category === 'Entrada') ||
+                           (t.type === 'investment' && t.category === 'ResgateInvest')) ? "text-emerald-600" : "text-rose-600"
+                        )}>
+                          <div className="flex items-center justify-end gap-2 mb-1">
+                            <button 
+                              onClick={() => startEditTransaction(t)}
+                              className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-indigo-600 transition-colors"
+                              title="Editar"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button 
+                              onClick={() => deleteTransaction(t.id)}
+                              className="p-1.5 hover:bg-rose-50 rounded-lg text-slate-400 hover:text-rose-600 transition-colors"
+                              title="Excluir"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {(t.type === 'earning' || 
+                            (t.type === 'loan' && (t.category === 'Recebimento' || t.category === 'Lucro Empréstimo')) || 
+                            (t.type === 'cooperative' && t.category === 'Entrada') ||
+                            (t.type === 'investment' && t.category === 'ResgateInvest')) ? '+' : '-'} {formatCurrency(t.amount)}
+                        </div>
                     </motion.div>
                   ))
                 )}
@@ -2107,9 +2156,10 @@ export default function App() {
             >
               <div className="p-6 border-b border-slate-100 flex items-center justify-between">
                 <h3 className="text-xl font-bold text-slate-800 capitalize">
-                  Adicionar {modalType === 'earning' ? 'Ganho' : 
+                  {editingId ? 'Editar' : 'Adicionar'} {modalType === 'earning' ? 'Ganho' : 
                             modalType === 'expense' ? 'Despesa' : 
-                            modalType === 'loan' ? 'Empréstimo' : 'Cooperativa'}
+                            modalType === 'loan' ? 'Empréstimo' : 
+                            modalType === 'investment' ? 'Investimento' : 'Cooperativa'}
                 </h3>
                 <button onClick={closeModal} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
                   <X className="w-5 h-5 text-slate-500" />
@@ -2389,7 +2439,7 @@ export default function App() {
                     "bg-indigo-500 hover:bg-indigo-600 shadow-indigo-200"
                   )}
                 >
-                  Confirmar
+                  {editingId ? 'Salvar Alterações' : 'Confirmar'}
                 </button>
               </form>
             </motion.div>
