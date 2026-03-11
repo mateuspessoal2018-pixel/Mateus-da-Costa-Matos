@@ -28,6 +28,8 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { Transaction, TransactionType, Debt } from './types';
 
+import { supabase } from './supabase';
+
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -43,12 +45,90 @@ export default function App() {
   const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'calculator'>('dashboard');
   const [debts, setDebts] = useState<Debt[]>([]);
   const [isDebtModalOpen, setIsDebtModalOpen] = useState(false);
-  const [debtRecurrence, setDebtRecurrence] = useState('0');
+  const [debtRecurrence, setDebtRecurrence] = useState('1');
   const [selectedDebtId, setSelectedDebtId] = useState<string | null>(null);
   const [debtMonthFilter, setDebtMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [selectedPerson, setSelectedPerson] = useState<string | null>(null);
   const [modalType, setModalType] = useState<TransactionType | null>(null);
-  
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error' | 'idle'>('idle');
+  const [lastError, setLastError] = useState<string | null>(null);
+
+  // Supabase Sync Logic
+  React.useEffect(() => {
+    const fetchData = async () => {
+      setIsSyncing(true);
+      setSyncStatus('syncing');
+      try {
+        const { data, error } = await supabase.from('app_state').select('*').eq('id', 1).maybeSingle();
+        
+        if (error) {
+          console.error('Erro ao buscar dados do Supabase:', error.message);
+          setLastError(error.message);
+          setSyncStatus('error');
+          return;
+        }
+
+        if (data) {
+          if (data.transactions) setTransactions(data.transactions);
+          if (data.debts) setDebts(data.debts);
+          if (data.initial_balance !== undefined) setInitialBalance(data.initial_balance);
+          if (data.initial_loan_balance !== undefined) setInitialLoanBalance(data.initial_loan_balance);
+          setSyncStatus('synced');
+        } else {
+          console.log('Nenhum dado encontrado no Supabase. Iniciando com estado local.');
+          setSyncStatus('idle');
+        }
+      } catch (error) {
+        console.error('Erro inesperado na conexão com Supabase:', error);
+        setSyncStatus('error');
+      } finally {
+        setIsSyncing(false);
+      }
+    };
+    fetchData();
+  }, []);
+
+  // Save transactions
+  React.useEffect(() => {
+    const saveTransactions = async () => {
+      if (isSyncing) return;
+      
+      setSyncStatus('syncing');
+      try {
+        console.log('Tentando salvar dados...', { transactions: transactions.length, debts: debts.length });
+        
+        const { data, error } = await supabase
+          .from('app_state')
+          .upsert({ 
+            id: 1, 
+            transactions, 
+            debts, 
+            initial_balance: initialBalance, 
+            initial_loan_balance: initialLoanBalance,
+            updated_at: new Date().toISOString()
+          }, { onConflict: 'id' })
+          .select();
+
+        if (error) {
+          console.error('Erro detalhado do Supabase:', error);
+          setLastError(error.message || JSON.stringify(error));
+          setSyncStatus('error');
+        } else {
+          console.log('Resposta do Supabase:', data);
+          setLastError(null);
+          setSyncStatus('synced');
+        }
+      } catch (error) {
+        console.error('Erro de exceção ao salvar:', error);
+        setSyncStatus('error');
+      }
+    };
+
+    const timeout = setTimeout(saveTransactions, 1500);
+    return () => clearTimeout(timeout);
+  }, [transactions, debts, initialBalance, initialLoanBalance, isSyncing]);
+
   // Report state
   const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | null>(null);
   const [reportYear, setReportYear] = useState<string | null>(null);
@@ -382,22 +462,19 @@ export default function App() {
     if (!amount || !description || !date) return;
 
     const baseDate = parseISO(date);
-    const recurrence = parseInt(debtRecurrence) || 0;
+    const monthsCount = parseInt(debtRecurrence) || 1;
     const newDebts: Debt[] = [];
 
-    const instances = recurrence > 0 ? 12 : 1;
-    const step = recurrence > 0 ? recurrence : 1;
-
-    for (let i = 0; i < instances; i++) {
+    for (let i = 0; i < monthsCount; i++) {
       const d = new Date(baseDate);
-      d.setMonth(d.getMonth() + (i * step));
+      d.setMonth(d.getMonth() + i);
       
       const debt: Debt = {
         id: crypto.randomUUID(),
-        description,
+        description: monthsCount > 1 ? `${description} (${i + 1}/${monthsCount})` : description,
         amount: parseFloat(amount),
         dueDate: format(d, 'yyyy-MM-dd'),
-        recurrenceMonths: recurrence,
+        recurrenceMonths: 1,
         isPaid: false,
         month: format(d, 'yyyy-MM')
       };
@@ -409,7 +486,7 @@ export default function App() {
     setAmount('');
     setDescription('');
     setDate(format(new Date(), 'yyyy-MM-dd'));
-    setDebtRecurrence('0');
+    setDebtRecurrence('1');
   };
 
   const handleAddTransaction = (e: React.FormEvent) => {
@@ -635,6 +712,31 @@ export default function App() {
                 <Wallet className="text-white w-5 h-5" />
               </div>
               <h1 className="font-bold text-lg tracking-tight">FinançasPro</h1>
+              {syncStatus === 'syncing' && (
+                <div className="flex items-center gap-2 px-2 py-1 bg-indigo-50 rounded-md animate-pulse ml-2">
+                  <div className="w-1.5 h-1.5 bg-indigo-600 rounded-full"></div>
+                  <span className="text-[10px] font-bold text-indigo-600 uppercase tracking-widest hidden xs:block">Sincronizando</span>
+                </div>
+              )}
+              {syncStatus === 'synced' && (
+                <div className="flex items-center gap-2 px-2 py-1 bg-emerald-50 rounded-md ml-2">
+                  <CheckCircle className="w-3 h-3 text-emerald-600" />
+                  <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest hidden xs:block">Salvo</span>
+                </div>
+              )}
+              {syncStatus === 'error' && (
+                <div className="flex flex-col items-start ml-2">
+                  <div className="flex items-center gap-2 px-2 py-1 bg-rose-50 rounded-md">
+                    <AlertCircle className="w-3 h-3 text-rose-600" />
+                    <span className="text-[10px] font-bold text-rose-600 uppercase tracking-widest hidden xs:block">Erro de Sincronização</span>
+                  </div>
+                  {lastError && (
+                    <span className="text-[8px] text-rose-400 mt-0.5 max-w-[150px] truncate" title={lastError}>
+                      {lastError}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <div className="text-sm font-medium text-slate-500 hidden sm:block">
@@ -2472,21 +2574,18 @@ export default function App() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-sm font-semibold text-slate-600">Recorrência (Meses)</label>
-                  <select
+                  <label className="text-sm font-semibold text-slate-600">Quantidade de Meses (Recorrência)</label>
+                  <input 
+                    type="number" 
+                    min="1"
+                    required
                     value={debtRecurrence}
                     onChange={(e) => setDebtRecurrence(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all bg-white"
-                  >
-                    <option value="0">Sem recorrência</option>
-                    <option value="1">Mensal (12 meses)</option>
-                    <option value="2">Bimestral (6 meses)</option>
-                    <option value="3">Trimestral (4 meses)</option>
-                    <option value="6">Semestral (2 meses)</option>
-                    <option value="12">Anual (1 vez)</option>
-                  </select>
+                    placeholder="Ex: 12"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    * Se selecionado, o sistema gerará automaticamente as dívidas para os próximos meses.
+                    * O sistema gerará uma parcela para cada mês, começando pela data de vencimento selecionada.
                   </p>
                 </div>
 
