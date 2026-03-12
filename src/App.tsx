@@ -28,6 +28,20 @@ import { format, isSameDay, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { 
+  BarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip, 
+  Legend, 
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  AreaChart,
+  Area
+} from 'recharts';
 import { Transaction, TransactionType, Debt } from './types';
 
 import { supabase } from './supabase';
@@ -44,7 +58,9 @@ export default function App() {
   const [isInitialLoanBalanceModalOpen, setIsInitialLoanBalanceModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'calculator'>('dashboard');
+  const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'investments' | 'calculator'>('dashboard');
+  const [investmentYearFilter, setInvestmentYearFilter] = useState(format(new Date(), 'yyyy'));
+  const [investmentMonthFilter, setInvestmentMonthFilter] = useState(format(new Date(), 'MM'));
   const [debts, setDebts] = useState<Debt[]>([]);
   const [isDebtModalOpen, setIsDebtModalOpen] = useState(false);
   const [debtRecurrence, setDebtRecurrence] = useState('1');
@@ -58,6 +74,10 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
   const [selectedDailyDate, setSelectedDailyDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [coopInitialBalance, setCoopInitialBalance] = useState(0);
+  const [coopMonthFilter, setCoopMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
+  const [isCoopInitialBalanceModalOpen, setIsCoopInitialBalanceModalOpen] = useState(false);
+  const [isCoopHistoryModalOpen, setIsCoopHistoryModalOpen] = useState(false);
 
   // Supabase Sync Logic
   React.useEffect(() => {
@@ -79,6 +99,7 @@ export default function App() {
           if (data.debts) setDebts(data.debts);
           if (data.initial_balance !== undefined) setInitialBalance(data.initial_balance);
           if (data.initial_loan_balance !== undefined) setInitialLoanBalance(data.initial_loan_balance);
+          if (data.coop_initial_balance !== undefined) setCoopInitialBalance(data.coop_initial_balance);
           setSyncStatus('synced');
         } else {
           console.log('Nenhum dado encontrado no Supabase. Iniciando com estado local.');
@@ -111,6 +132,7 @@ export default function App() {
             debts, 
             initial_balance: initialBalance, 
             initial_loan_balance: initialLoanBalance,
+            coop_initial_balance: coopInitialBalance,
             updated_at: new Date().toISOString()
           }, { onConflict: 'id' })
           .select();
@@ -135,7 +157,7 @@ export default function App() {
   }, [transactions, debts, initialBalance, initialLoanBalance, isSyncing]);
 
   // Report state
-  const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | null>(null);
+  const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | 'profit' | null>(null);
   const [reportYear, setReportYear] = useState<string | null>(null);
   const [reportMonth, setReportMonth] = useState<string | null>(null);
   const [reportSearch, setReportSearch] = useState('');
@@ -173,6 +195,7 @@ export default function App() {
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentsCount, setInstallmentsCount] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [referenceMonth, setReferenceMonth] = useState(format(new Date(), 'yyyy-MM'));
 
   React.useEffect(() => {
     if (modalType === 'loan') {
@@ -266,9 +289,17 @@ export default function App() {
       }, 0);
     };
 
-    const saldoAnterior = initialBalance + calculateBalance(allTransactionsBeforeToday);
+    const cashBeforeToday = initialBalance + calculateBalance(allTransactionsBeforeToday);
+    
+    const allLoansBeforeToday = allTransactionsBeforeToday.filter(t => t.type === 'loan');
+    const globalEmprestadoBefore = allLoansBeforeToday.filter(t => t.category === 'Emprestado').reduce((acc, t) => acc + t.amount + (t.interestAmount || 0), 0);
+    const globalRecebidoBefore = allLoansBeforeToday.filter(t => t.category === 'Recebimento' || t.category === 'Lucro Empréstimo').reduce((acc, t) => acc + t.amount, 0) +
+      allTransactionsBeforeToday.filter(t => t.type === 'earning' && t.category === 'Empréstimo').reduce((acc, t) => acc + t.amount, 0);
+    const pendenciasEmprestBeforeToday = initialLoanBalance + globalEmprestadoBefore - globalRecebidoBefore;
+
+    const saldoAnterior = cashBeforeToday + pendenciasEmprestBeforeToday;
     const lucroDoDia = earnings - expenses;
-    const dinheiroDisponivel = saldoAnterior + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
+    const dinheiroDisponivel = cashBeforeToday + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
 
     const allTransactionsUntilTarget = transactions.filter(t => {
       const tDate = parseISO(t.date);
@@ -596,6 +627,7 @@ export default function App() {
       isInstallment: modalType === 'loan' && category === 'Emprestado' ? isInstallment : undefined,
       installmentsCount: modalType === 'loan' && category === 'Emprestado' && isInstallment ? parseInt(installmentsCount) || 0 : undefined,
       dueDate: modalType === 'loan' && category === 'Emprestado' ? dueDate : undefined,
+      referenceMonth: modalType === 'cooperative' ? referenceMonth : undefined,
     };
 
     if (editingId) {
@@ -649,6 +681,7 @@ export default function App() {
     setIsInstallment(false);
     setInstallmentsCount('');
     setDueDate('');
+    setReferenceMonth(format(new Date(), 'yyyy-MM'));
     setDate(format(new Date(), 'yyyy-MM-dd'));
   };
 
@@ -771,6 +804,16 @@ export default function App() {
                 >
                   <CreditCard className="w-5 h-5" />
                   Prestação Cooperativa
+                </button>
+                <button 
+                  onClick={() => { setActiveView('investments'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'investments' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <TrendingUp className="w-5 h-5" />
+                  Investimentos
                 </button>
                 <button 
                   onClick={() => { setActiveView('calculator'); setIsSidebarOpen(false); setSelectedPerson(null); }}
@@ -1738,10 +1781,19 @@ export default function App() {
                   </div>
                   <span className="font-bold text-slate-700">Investimentos</span>
                 </button>
+                <button 
+                  onClick={() => setReportType('profit')}
+                  className="bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all flex flex-col items-center gap-4 group"
+                >
+                  <div className="w-16 h-16 bg-indigo-50 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <Calculator className="text-indigo-500 w-8 h-8" />
+                  </div>
+                  <span className="font-bold text-slate-700">Resumo de Lucro</span>
+                </button>
               </div>
             ) : !reportYear ? (
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                {['2023', '2024', '2025', '2026', '2027', '2028'].map(year => (
+                {['2026', '2027', '2028', '2029', '2030'].map(year => (
                   <button 
                     key={year}
                     onClick={() => setReportYear(year)}
@@ -1751,7 +1803,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
-            ) : !reportMonth ? (
+            ) : !reportMonth && reportType !== 'profit' ? (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
                   { id: '01', name: 'Janeiro' }, { id: '02', name: 'Fevereiro' },
@@ -1773,29 +1825,172 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 {/* Search Filter */}
-                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
-                    <input 
-                      type="text"
-                      placeholder="Pesquisar por nome ou descrição..."
-                      value={reportSearch}
-                      onChange={(e) => setReportSearch(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
+                {reportType !== 'profit' && (
+                  <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                      <input 
+                        type="text"
+                        placeholder="Pesquisar por nome ou descrição..."
+                        value={reportSearch}
+                        onChange={(e) => setReportSearch(e.target.value)}
+                        className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    {reportSearch && (
+                      <button 
+                        onClick={() => setReportSearch('')}
+                        className="text-xs font-bold text-slate-400 hover:text-slate-600 uppercase"
+                      >
+                        Limpar
+                      </button>
+                    )}
                   </div>
-                  {reportSearch && (
-                    <button 
-                      onClick={() => setReportSearch('')}
-                      className="text-xs font-bold text-slate-400 hover:text-slate-600 uppercase"
-                    >
-                      Limpar
-                    </button>
-                  )}
-                </div>
+                )}
 
                 {/* Summary Card */}
                 {(() => {
+                  if (reportType === 'profit') {
+                    const monthlyData = [
+                      { id: '01', name: 'Jan' }, { id: '02', name: 'Fev' },
+                      { id: '03', name: 'Mar' }, { id: '04', name: 'Abr' },
+                      { id: '05', name: 'Mai' }, { id: '06', name: 'Jun' },
+                      { id: '07', name: 'Jul' }, { id: '08', name: 'Ago' },
+                      { id: '09', name: 'Set' }, { id: '10', name: 'Out' },
+                      { id: '11', name: 'Nov' }, { id: '12', name: 'Dez' }
+                    ].map(m => {
+                      const monthTransactions = transactions.filter(t => {
+                        const d = parseISO(t.date);
+                        return d.getFullYear().toString() === reportYear && 
+                               (d.getMonth() + 1).toString().padStart(2, '0') === m.id;
+                      });
+
+                      const earnings = monthTransactions.reduce((acc, t) => {
+                        if (t.type === 'earning') return acc + t.amount;
+                        if (t.type === 'loan') {
+                          if (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros') return acc + t.amount;
+                          if (t.category === 'Emprestado') return acc + (t.interestAmount || 0);
+                        }
+                        return acc;
+                      }, 0);
+
+                      const expenses = monthTransactions.reduce((acc, t) => {
+                        return t.type === 'expense' ? acc + t.amount : acc;
+                      }, 0);
+
+                      const loans = monthTransactions.reduce((acc, t) => {
+                        return t.type === 'loan' ? acc + t.amount : acc;
+                      }, 0);
+
+                      return {
+                        month: m.name,
+                        monthId: m.id,
+                        earnings,
+                        expenses,
+                        loans,
+                        profit: earnings - expenses
+                      };
+                    });
+
+                    const annualEarnings = monthlyData.reduce((acc, m) => acc + m.earnings, 0);
+                    const annualExpenses = monthlyData.reduce((acc, m) => acc + m.expenses, 0);
+                    const annualProfit = annualEarnings - annualExpenses;
+
+                    return (
+                      <div className="space-y-8">
+                        {/* Annual Summary */}
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Ganhos Anuais ({reportYear})</p>
+                            <p className="text-2xl font-black text-emerald-600">{formatCurrency(annualEarnings)}</p>
+                          </div>
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Despesas Anuais ({reportYear})</p>
+                            <p className="text-2xl font-black text-rose-600">{formatCurrency(annualExpenses)}</p>
+                          </div>
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm bg-indigo-50/30 border-indigo-100">
+                            <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-widest mb-1">Lucro Anual ({reportYear})</p>
+                            <p className={cn("text-2xl font-black", annualProfit >= 0 ? "text-indigo-600" : "text-rose-600")}>
+                              {formatCurrency(annualProfit)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Evolution Chart */}
+                        <div className="bg-white p-6 rounded-[2.5rem] border border-slate-100 shadow-sm">
+                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-6">Evolução Mensal</h3>
+                          <div className="h-[300px] w-full">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={monthlyData}>
+                                <defs>
+                                  <linearGradient id="colorEarnings" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.1}/>
+                                    <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
+                                  </linearGradient>
+                                  <linearGradient id="colorExpenses" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.1}/>
+                                    <stop offset="95%" stopColor="#f43f5e" stopOpacity={0}/>
+                                  </linearGradient>
+                                  <linearGradient id="colorLoans" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.1}/>
+                                    <stop offset="95%" stopColor="#f59e0b" stopOpacity={0}/>
+                                  </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} />
+                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} tickFormatter={(val) => `R$ ${val/1000}k`} />
+                                <Tooltip 
+                                  contentStyle={{borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}
+                                  formatter={(val: number) => formatCurrency(val)}
+                                />
+                                <Legend verticalAlign="top" height={36} iconType="circle" />
+                                <Area type="monotone" dataKey="earnings" name="Ganhos" stroke="#10b981" fillOpacity={1} fill="url(#colorEarnings)" strokeWidth={3} />
+                                <Area type="monotone" dataKey="expenses" name="Despesas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorExpenses)" strokeWidth={3} />
+                                <Area type="monotone" dataKey="loans" name="Empréstimos" stroke="#f59e0b" fillOpacity={1} fill="url(#colorLoans)" strokeWidth={3} />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+
+                        {/* Monthly Breakdown */}
+                        <div className="space-y-4">
+                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Detalhamento Mensal</h3>
+                          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left border-collapse">
+                                <thead>
+                                  <tr className="bg-slate-50 border-b border-slate-100">
+                                    <th className="px-6 py-4 text-xs font-bold text-slate-400 uppercase tracking-widest">Mês</th>
+                                    <th className="px-6 py-4 text-xs font-bold text-slate-400 uppercase tracking-widest">Ganhos</th>
+                                    <th className="px-6 py-4 text-xs font-bold text-slate-400 uppercase tracking-widest">Despesas</th>
+                                    <th className="px-6 py-4 text-xs font-bold text-slate-400 uppercase tracking-widest">Lucro</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-50">
+                                  {monthlyData.map(m => (
+                                    <tr key={m.monthId} className="hover:bg-slate-50 transition-colors">
+                                      <td className="px-6 py-4 font-bold text-slate-700">{m.month}</td>
+                                      <td className="px-6 py-4 text-emerald-600 font-semibold">{formatCurrency(m.earnings)}</td>
+                                      <td className="px-6 py-4 text-rose-600 font-semibold">{formatCurrency(m.expenses)}</td>
+                                      <td className="px-6 py-4">
+                                        <span className={cn(
+                                          "px-3 py-1 rounded-full text-xs font-bold",
+                                          m.profit >= 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                                        )}>
+                                          {formatCurrency(m.profit)}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
                   const filtered = transactions.filter(t => {
                     const tDate = parseISO(t.date);
                     const matchesYear = tDate.getFullYear().toString() === reportYear;
@@ -2131,11 +2326,27 @@ export default function App() {
 
             {(() => {
               const monthDebts = debts.filter(d => d.month === debtMonthFilter);
-              const pending = monthDebts.filter(d => !d.isPaid);
+              const pending = monthDebts
+                .filter(d => !d.isPaid)
+                .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
               const paid = monthDebts.filter(d => d.isPaid);
+
+              const totalPending = pending.reduce((acc, d) => acc + d.amount, 0);
+              const totalPaid = paid.reduce((acc, d) => acc + d.amount, 0);
 
               return (
                 <div className="space-y-8">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Pendente</p>
+                      <p className="text-2xl font-black text-rose-600">{formatCurrency(totalPending)}</p>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Pago</p>
+                      <p className="text-2xl font-black text-emerald-600">{formatCurrency(totalPaid)}</p>
+                    </div>
+                  </div>
+
                   <div className="space-y-4">
                     <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Pendentes ({pending.length})</h3>
                     {pending.length === 0 ? (
@@ -2229,6 +2440,394 @@ export default function App() {
               );
             })()}
           </motion.section>
+        ) : activeView === 'coop' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6 pb-20"
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Prestação Cooperativa</h2>
+                <p className="text-slate-500 text-sm">Controle de entradas e saídas da cooperativa</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm">
+                  <Calendar className="w-4 h-4 text-slate-400" />
+                  <input 
+                    type="month" 
+                    value={coopMonthFilter}
+                    onChange={(e) => setCoopMonthFilter(e.target.value)}
+                    className="text-sm font-bold text-slate-700 outline-none bg-transparent"
+                  />
+                </div>
+                <button 
+                  onClick={() => setIsCoopInitialBalanceModalOpen(true)}
+                  className="px-4 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-sm font-bold hover:bg-indigo-100 transition-colors flex items-center gap-2"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  Saldo Anterior
+                </button>
+                <button 
+                  onClick={() => setIsCoopHistoryModalOpen(true)}
+                  className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-sm font-bold hover:bg-slate-200 transition-colors flex items-center gap-2"
+                >
+                  <History className="w-4 h-4" />
+                  Prestações Anteriores
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const coopTransactions = transactions.filter(t => 
+                t.type === 'cooperative' && 
+                (t.referenceMonth || format(parseISO(t.date), 'yyyy-MM')) === coopMonthFilter
+              );
+
+              const totalEntries = coopTransactions
+                .filter(t => t.category === 'Entrada')
+                .reduce((acc, t) => acc + t.amount, 0);
+              
+              const totalExits = coopTransactions
+                .filter(t => t.category === 'Saída')
+                .reduce((acc, t) => acc + t.amount, 0);
+
+              const currentBalance = coopInitialBalance + totalEntries - totalExits;
+
+              return (
+                <div className="space-y-8">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Saldo Anterior</p>
+                      <p className="text-2xl font-black text-slate-600">{formatCurrency(coopInitialBalance)}</p>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Entradas</p>
+                      <p className="text-2xl font-black text-emerald-600">{formatCurrency(totalEntries)}</p>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Saídas</p>
+                      <p className="text-2xl font-black text-rose-600">{formatCurrency(totalExits)}</p>
+                    </div>
+                    <div className="bg-slate-900 p-6 rounded-3xl text-white shadow-xl">
+                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Saldo Atual</p>
+                      <p className="text-2xl font-black">{formatCurrency(currentBalance)}</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Movimentações do Mês</h3>
+                      <button 
+                        onClick={() => {
+                          setModalType('cooperative');
+                          setCategory('Entrada');
+                          setDate(format(new Date(), 'yyyy-MM-dd'));
+                          setReferenceMonth(coopMonthFilter);
+                          setAmount('');
+                          setDescription('');
+                          setIsModalOpen(true);
+                        }}
+                        className="text-xs font-bold text-indigo-600 flex items-center gap-1 hover:underline"
+                      >
+                        <PlusCircle className="w-3 h-3" />
+                        Nova Movimentação
+                      </button>
+                    </div>
+
+                    {coopTransactions.length === 0 ? (
+                      <div className="bg-white p-12 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400">
+                        Nenhuma movimentação registrada para este mês de referência.
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50">
+                        {coopTransactions
+                          .sort((a, b) => b.date.localeCompare(a.date))
+                          .map(t => (
+                            <div key={t.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                              <div className="flex items-center gap-4">
+                                <div className={cn(
+                                  "w-10 h-10 rounded-xl flex items-center justify-center",
+                                  t.category === 'Entrada' ? "bg-emerald-50 text-emerald-500" : "bg-rose-50 text-rose-500"
+                                )}>
+                                  {t.category === 'Entrada' ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-800">{t.description || t.category}</p>
+                                  <p className="text-xs text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className={cn(
+                                  "font-black",
+                                  t.category === 'Entrada' ? "text-emerald-600" : "text-rose-600"
+                                )}>
+                                  {t.category === 'Entrada' ? '+' : '-'} {formatCurrency(t.amount)}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button 
+                                    onClick={() => {
+                                      setEditingId(t.id);
+                                      setModalType('cooperative');
+                                      setCategory(t.category || 'Entrada');
+                                      setAmount(t.amount.toString());
+                                      setDescription(t.description || '');
+                                      setDate(t.date);
+                                      setReferenceMonth(t.referenceMonth || format(parseISO(t.date), 'yyyy-MM'));
+                                      setIsModalOpen(true);
+                                    }}
+                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button 
+                                    onClick={() => deleteTransaction(t.id)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </motion.section>
+        ) : activeView === 'investments' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6 pb-20"
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Investimentos</h2>
+                <p className="text-slate-500 text-sm">Resumo de aplicações e resgates</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm">
+                  <Calendar className="w-4 h-4 text-slate-400" />
+                  <select 
+                    value={investmentYearFilter}
+                    onChange={(e) => setInvestmentYearFilter(e.target.value)}
+                    className="text-sm font-bold text-slate-700 outline-none bg-transparent"
+                  >
+                    {['2024', '2025', '2026', '2027', '2028', '2029', '2030'].map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm">
+                  <select 
+                    value={investmentMonthFilter}
+                    onChange={(e) => setInvestmentMonthFilter(e.target.value)}
+                    className="text-sm font-bold text-slate-700 outline-none bg-transparent"
+                  >
+                    <option value="all">Todos os Meses</option>
+                    {Array.from({ length: 12 }, (_, i) => {
+                      const m = (i + 1).toString().padStart(2, '0');
+                      return <option key={m} value={m}>{format(new Date(2024, i, 1), 'MMMM', { locale: ptBR })}</option>;
+                    })}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {(() => {
+              const investmentTransactions = transactions.filter(t => {
+                const date = parseISO(t.date);
+                const year = format(date, 'yyyy');
+                const month = format(date, 'MM');
+                const matchesYear = year === investmentYearFilter;
+                const matchesMonth = investmentMonthFilter === 'all' || month === investmentMonthFilter;
+                return t.type === 'investment' && matchesYear && matchesMonth;
+              });
+
+              const summaryByCategory = investmentTransactions.reduce((acc, t) => {
+                const category = t.category || 'Outros';
+                if (!acc[category]) {
+                  acc[category] = { invested: 0, redeemed: 0 };
+                }
+                if (t.description === 'Investimento') {
+                  acc[category].invested += t.amount;
+                } else if (t.description === 'Resgate') {
+                  acc[category].redeemed += t.amount;
+                }
+                return acc;
+              }, {} as Record<string, { invested: number, redeemed: number }>);
+
+              const totalInvested = investmentTransactions
+                .filter(t => t.description === 'Investimento')
+                .reduce((acc, t) => acc + t.amount, 0);
+              
+              const totalRedeemed = investmentTransactions
+                .filter(t => t.description === 'Resgate')
+                .reduce((acc, t) => acc + t.amount, 0);
+
+              const netBalance = totalInvested - totalRedeemed;
+
+              // Data for evolution chart
+              const monthlyData = Array.from({ length: 12 }, (_, i) => {
+                const month = (i + 1).toString().padStart(2, '0');
+                const monthTransactions = transactions.filter(t => {
+                  const date = parseISO(t.date);
+                  return t.type === 'investment' && format(date, 'yyyy') === investmentYearFilter && format(date, 'MM') === month;
+                });
+                return {
+                  name: format(new Date(2024, i, 1), 'MMM', { locale: ptBR }),
+                  investido: monthTransactions.filter(t => t.description === 'Investimento').reduce((acc, t) => acc + t.amount, 0),
+                  resgatado: monthTransactions.filter(t => t.description === 'Resgate').reduce((acc, t) => acc + t.amount, 0),
+                };
+              });
+
+              return (
+                <div className="space-y-8">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Investido</p>
+                      <p className="text-2xl font-black text-blue-600">{formatCurrency(totalInvested)}</p>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Resgatado</p>
+                      <p className="text-2xl font-black text-rose-600">{formatCurrency(totalRedeemed)}</p>
+                    </div>
+                    <div className="bg-slate-900 p-6 rounded-3xl text-white shadow-xl">
+                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Saldo Líquido</p>
+                      <p className="text-2xl font-black">{formatCurrency(netBalance)}</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Resumo por Categoria</h3>
+                      <div className="space-y-3">
+                        {Object.entries(summaryByCategory).length === 0 ? (
+                          <p className="text-center text-slate-400 py-8">Nenhum investimento encontrado para este período.</p>
+                        ) : (
+                          Object.entries(summaryByCategory).map(([category, values]) => {
+                            const v = values as { invested: number, redeemed: number };
+                            return (
+                              <div key={category} className="p-4 bg-slate-50 rounded-2xl flex items-center justify-between">
+                                <div>
+                                  <p className="font-bold text-slate-800">{category}</p>
+                                  <p className="text-xs text-slate-400">Investido: {formatCurrency(v.invested)}</p>
+                                </div>
+                                <div className="text-right">
+                                  <p className="text-sm font-bold text-rose-600">Resgatado: {formatCurrency(v.redeemed)}</p>
+                                  <p className="text-sm font-black text-slate-800">Saldo: {formatCurrency(v.invested - v.redeemed)}</p>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Evolução Mensal ({investmentYearFilter})</h3>
+                      <div className="h-[300px] w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={monthlyData}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                            <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+                            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(value) => `R$ ${value}`} />
+                            <Tooltip 
+                              contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
+                              formatter={(value: number) => formatCurrency(value)}
+                            />
+                            <Legend />
+                            <Bar dataKey="investido" name="Investido" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                            <Bar dataKey="resgatado" name="Resgatado" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Movimentações Detalhadas</h3>
+                      <button 
+                        onClick={() => {
+                          setModalType('investment');
+                          setCategory('');
+                          setDate(format(new Date(), 'yyyy-MM-dd'));
+                          setAmount('');
+                          setDescription('Investimento');
+                          setIsModalOpen(true);
+                        }}
+                        className="text-xs font-bold text-blue-600 flex items-center gap-1 hover:underline"
+                      >
+                        <PlusCircle className="w-3 h-3" />
+                        Novo Investimento/Resgate
+                      </button>
+                    </div>
+
+                    {investmentTransactions.length === 0 ? (
+                      <div className="bg-white p-12 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400">
+                        Nenhuma movimentação registrada para este período.
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50">
+                        {investmentTransactions
+                          .sort((a, b) => b.date.localeCompare(a.date))
+                          .map(t => (
+                            <div key={t.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                              <div className="flex items-center gap-4">
+                                <div className={cn(
+                                  "w-10 h-10 rounded-xl flex items-center justify-center",
+                                  t.description === 'Investimento' ? "bg-blue-50 text-blue-500" : "bg-rose-50 text-rose-500"
+                                )}>
+                                  {t.description === 'Investimento' ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-800">{t.category} - {t.description}</p>
+                                  <p className="text-xs text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className={cn(
+                                  "font-black",
+                                  t.description === 'Investimento' ? "text-blue-600" : "text-rose-600"
+                                )}>
+                                  {t.description === 'Investimento' ? '+' : '-'} {formatCurrency(t.amount)}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button 
+                                    onClick={() => {
+                                      setEditingId(t.id);
+                                      setModalType('investment');
+                                      setCategory(t.category || '');
+                                      setAmount(t.amount.toString());
+                                      setDescription(t.description || 'Investimento');
+                                      setDate(t.date);
+                                      setIsModalOpen(true);
+                                    }}
+                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button 
+                                    onClick={() => deleteTransaction(t.id)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </motion.section>
         ) : (
           <motion.div 
             initial={{ opacity: 0 }}
@@ -2238,8 +2837,8 @@ export default function App() {
             <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto">
               <FileText className="text-slate-300 w-8 h-8" />
             </div>
-            <h2 className="text-xl font-bold text-slate-800 capitalize">Cooperativa</h2>
-            <p className="text-slate-500">Esta funcionalidade está em desenvolvimento.</p>
+            <h2 className="text-xl font-bold text-slate-800 capitalize">Página não encontrada</h2>
+            <p className="text-slate-500">A visualização selecionada não existe ou está em construção.</p>
             <button 
               onClick={() => setActiveView('dashboard')}
               className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700 transition-colors"
@@ -2249,6 +2848,135 @@ export default function App() {
           </motion.div>
         )}
       </main>
+
+      {/* Coop Initial Balance Modal */}
+      <AnimatePresence>
+        {isCoopInitialBalanceModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsCoopInitialBalanceModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-sm rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">Saldo Anterior Cooperativa</h3>
+                <button onClick={() => setIsCoopInitialBalanceModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <p className="text-sm text-slate-500">
+                  Defina o saldo que a cooperativa possuía antes do mês de referência atual.
+                </p>
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Saldo Anterior (R$)</label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="number" 
+                      step="0.01"
+                      value={coopInitialBalance}
+                      onChange={(e) => setCoopInitialBalance(parseFloat(e.target.value) || 0)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+
+                <button 
+                  onClick={() => setIsCoopInitialBalanceModalOpen(false)}
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                >
+                  Salvar Saldo
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Coop History Modal */}
+      <AnimatePresence>
+        {isCoopHistoryModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsCoopHistoryModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">Prestações Anteriores</h3>
+                <button onClick={() => setIsCoopHistoryModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+                <div className="grid grid-cols-1 gap-4">
+                  {(() => {
+                    // Get all unique months from cooperative transactions
+                    const coopMonths = Array.from(new Set(transactions
+                      .filter(t => t.type === 'cooperative')
+                      .map(t => t.referenceMonth || format(parseISO(t.date), 'yyyy-MM'))
+                    )).sort((a, b) => (b as string).localeCompare(a as string));
+
+                    if (coopMonths.length === 0) {
+                      return <p className="text-center text-slate-400 py-8">Nenhuma prestação anterior encontrada.</p>;
+                    }
+
+                    return coopMonths.map(month => {
+                      const monthTransactions = transactions.filter(t => 
+                        t.type === 'cooperative' && 
+                        (t.referenceMonth || format(parseISO(t.date), 'yyyy-MM')) === month
+                      );
+                      const entries = monthTransactions.filter(t => t.category === 'Entrada').reduce((acc, t) => acc + t.amount, 0);
+                      const exits = monthTransactions.filter(t => t.category === 'Saída').reduce((acc, t) => acc + t.amount, 0);
+                      
+                      return (
+                        <button 
+                          key={month}
+                          onClick={() => {
+                            setCoopMonthFilter(month);
+                            setIsCoopHistoryModalOpen(false);
+                          }}
+                          className="flex items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/30 transition-all text-left"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-800">{format(parseISO(`${month}-01`), 'MMMM yyyy', { locale: ptBR })}</p>
+                            <p className="text-xs text-slate-400">{monthTransactions.length} movimentações</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-sm font-bold text-emerald-600">+{formatCurrency(entries)}</p>
+                            <p className="text-sm font-bold text-rose-600">-{formatCurrency(exits)}</p>
+                          </div>
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Modal */}
       <AnimatePresence>
@@ -2350,6 +3078,20 @@ export default function App() {
                       </select>
                     </div>
 
+                    {modalType === 'cooperative' && (
+                      <div className="space-y-1">
+                        <label className="text-sm font-semibold text-slate-600">Mês de Referência (Prestação)</label>
+                        <input 
+                          type="month" 
+                          required
+                          value={referenceMonth}
+                          onChange={(e) => setReferenceMonth(e.target.value)}
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                        />
+                        <p className="text-[10px] text-slate-400">Associe esta transação a uma prestação de contas específica.</p>
+                      </div>
+                    )}
+
                     {modalType === 'expense' && category === 'Fixa' && (
                       <div className="space-y-1">
                         <label className="text-sm font-semibold text-slate-600">Vincular Dívida Pendente</label>
@@ -2385,9 +3127,11 @@ export default function App() {
                         >
                           <option value="" disabled>Selecione o ativo</option>
                           <option value="CDB">CDB</option>
+                          <option value="Capitalização">Capitalização</option>
                           <option value="Tesouro">Tesouro</option>
                           <option value="Caixinha">Caixinha</option>
                           <option value="Cartão">Cartão</option>
+                          <option value="Outros">Outros</option>
                         </select>
                       </div>
                     )}

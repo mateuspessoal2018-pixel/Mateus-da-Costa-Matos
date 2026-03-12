@@ -14,6 +14,7 @@ export interface Transaction {
   installmentsCount?: number;
   installmentNumber?: number;
   dueDate?: string;
+  referenceMonth?: string;
 }
 
 export interface Debt {
