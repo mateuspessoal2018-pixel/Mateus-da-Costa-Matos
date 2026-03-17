@@ -2446,6 +2446,7 @@ export default function App() {
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor do Financiamento (R$)</label>
                   <input 
                     type="text" 
+                    inputMode="decimal"
                     value={formatCurrencyInput(calcPrincipal)}
                     onChange={(e) => handleCurrencyInputChange(e, setCalcPrincipal)}
                     placeholder="0,00"
@@ -2456,6 +2457,7 @@ export default function App() {
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Tempo (Meses)</label>
                   <input 
                     type="number" 
+                    inputMode="numeric"
                     value={calcMonths}
                     onChange={(e) => setCalcMonths(e.target.value)}
                     placeholder="Ex: 12"
@@ -2466,6 +2468,7 @@ export default function App() {
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Taxa de Juros (% ao mês)</label>
                   <input 
                     type="number" 
+                    inputMode="decimal"
                     value={calcRate}
                     onChange={(e) => setCalcRate(e.target.value)}
                     placeholder="Ex: 2.5"
@@ -2476,6 +2479,7 @@ export default function App() {
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor da Parcela (R$)</label>
                   <input 
                     type="text" 
+                    inputMode="decimal"
                     value={formatCurrencyInput(calcInstallment)}
                     onChange={(e) => handleCurrencyInputChange(e, setCalcInstallment)}
                     placeholder="0,00"
@@ -3390,6 +3394,7 @@ export default function App() {
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
                       type="text" 
+                      inputMode="decimal"
                       required
                       value={formatCurrencyInput(amount)}
                       onChange={(e) => handleCurrencyInputChange(e, setAmount)}
@@ -3413,6 +3418,7 @@ export default function App() {
                         <TrendingUp className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                         <input 
                           type="text" 
+                          inputMode="decimal"
                           required
                           value={formatCurrencyInput(interestAmount)}
                           onChange={(e) => handleCurrencyInputChange(e, setInterestAmount)}
@@ -3451,6 +3457,7 @@ export default function App() {
                         <label className="text-sm font-semibold text-slate-600">Quantas parcelas?</label>
                         <input 
                           type="number" 
+                          inputMode="numeric"
                           required
                           value={installmentsCount}
                           onChange={(e) => setInstallmentsCount(e.target.value)}
@@ -3565,6 +3572,7 @@ export default function App() {
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
                       type="text" 
+                      inputMode="decimal"
                       value={formatCurrencyInput(initialBalance)}
                       onChange={(e) => handleCurrencyInputChange(e, setInitialBalance, true)}
                       placeholder="0,00"
@@ -3620,6 +3628,7 @@ export default function App() {
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
                       type="text" 
+                      inputMode="decimal"
                       value={formatCurrencyInput(initialLoanBalance)}
                       onChange={(e) => handleCurrencyInputChange(e, setInitialLoanBalance, true)}
                       placeholder="0,00"
@@ -3684,6 +3693,7 @@ export default function App() {
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
                       type="text" 
+                      inputMode="decimal"
                       required
                       value={formatCurrencyInput(amount)}
                       onChange={(e) => handleCurrencyInputChange(e, setAmount)}
@@ -3708,6 +3718,7 @@ export default function App() {
                   <label className="text-sm font-semibold text-slate-600">Quantidade de Meses (Recorrência)</label>
                   <input 
                     type="number" 
+                    inputMode="numeric"
                     min="1"
                     required
                     value={debtRecurrence}
