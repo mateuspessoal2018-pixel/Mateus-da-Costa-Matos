@@ -197,6 +197,27 @@ export default function App() {
   const [dueDate, setDueDate] = useState('');
   const [referenceMonth, setReferenceMonth] = useState(format(new Date(), 'yyyy-MM'));
 
+  const formatCurrencyInput = (value: string | number) => {
+    if (value === undefined || value === null || value === '') return '';
+    const num = typeof value === 'string' ? parseFloat(value) : value;
+    if (isNaN(num)) return '';
+    return num.toLocaleString('pt-BR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  };
+
+  const handleCurrencyInputChange = (e: React.ChangeEvent<HTMLInputElement>, setter: (v: any) => void, isNumber: boolean = false) => {
+    const value = e.target.value;
+    const digits = value.replace(/\D/g, '');
+    if (!digits) {
+      setter(isNumber ? 0 : '');
+      return;
+    }
+    const num = parseInt(digits, 10) / 100;
+    setter(isNumber ? num : num.toFixed(2));
+  };
+
   React.useEffect(() => {
     if (modalType === 'loan') {
       const p = parseFloat(amount) || 0;
@@ -321,7 +342,8 @@ export default function App() {
     return { 
       earnings, expenses, balance, loans, coop, 
       saldoDoDia, dinheiroDisponivel, pendenciasEmprest, lucroDoDia, saldoAnterior,
-      loansIn, loansOut, coopIn, coopOut, investIn, investOut
+      loansIn, loansOut, coopIn, coopOut, investIn, investOut,
+      todayTransactions
     };
   };
 
@@ -1334,21 +1356,80 @@ export default function App() {
                   Entradas
                 </h3>
                 <div className="bg-white rounded-3xl border border-slate-100 shadow-sm divide-y divide-slate-50">
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Ganhos</span>
-                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.earnings)}</span>
+                  {/* Ganhos */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Ganhos</span>
+                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.earnings)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'earning').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} {t.category ? `(${t.category})` : ''}</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                      {dailyStats.todayTransactions.filter(t => t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros')).map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} ({t.category})</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                      {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Emprestado' && (t.interestAmount || 0) > 0).map(t => (
+                        <div key={`${t.id}-interest`} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">Juros: {t.description}</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.interestAmount || 0)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Recebimento Emprét.</span>
-                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.loansIn)}</span>
+
+                  {/* Recebimento Empréstimo */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Recebimento Emprét.</span>
+                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.loansIn)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Recebimento').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Cooperativa Entrada</span>
-                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.coopIn)}</span>
+
+                  {/* Cooperativa Entrada */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Cooperativa Entrada</span>
+                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.coopIn)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'cooperative' && t.category === 'Entrada').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Resgate Invest.</span>
-                    <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.investIn)}</span>
+
+                  {/* Resgate Investimento */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Resgate Invest.</span>
+                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.investIn)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'investment' && t.category === 'ResgateInvest').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1360,21 +1441,68 @@ export default function App() {
                   Saídas
                 </h3>
                 <div className="bg-white rounded-3xl border border-slate-100 shadow-sm divide-y divide-slate-50">
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Despesas</span>
-                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.expenses)}</span>
+                  {/* Despesas */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Despesas</span>
+                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.expenses)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-rose-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'expense').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} {t.category ? `(${t.category})` : ''}</span>
+                          <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Capital Emprestado</span>
-                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.loansOut)}</span>
+
+                  {/* Capital Emprestado */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Capital Emprestado</span>
+                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.loansOut)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-rose-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Emprestado').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Cooperativa Saída</span>
-                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.coopOut)}</span>
+
+                  {/* Cooperativa Saída */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Cooperativa Saída</span>
+                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.coopOut)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-rose-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'cooperative' && t.category === 'Saída').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="p-4 flex justify-between items-center">
-                    <span className="text-sm text-slate-600 font-medium">Investimento</span>
-                    <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.investOut)}</span>
+
+                  {/* Investimento */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-slate-600 font-medium">Investimento</span>
+                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.investOut)}</span>
+                    </div>
+                    <div className="pl-4 space-y-1 border-l-2 border-rose-100">
+                      {dailyStats.todayTransactions.filter(t => t.type === 'investment' && t.category === 'Investimento').map(t => (
+                        <div key={t.id} className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1882,13 +2010,36 @@ export default function App() {
                         return t.type === 'loan' ? acc + t.amount : acc;
                       }, 0);
 
+                      const earningsByCategory = monthTransactions
+                        .filter(t => t.type === 'earning' || (t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros' || (t.category === 'Emprestado' && t.interestAmount && t.interestAmount > 0))))
+                        .reduce((acc, t) => {
+                          let cat = t.category || 'Outros';
+                          let amt = t.amount;
+                          if (t.type === 'loan') {
+                            cat = 'Empréstimo';
+                            amt = t.category === 'Emprestado' ? (t.interestAmount || 0) : t.amount;
+                          }
+                          acc[cat] = (acc[cat] || 0) + amt;
+                          return acc;
+                        }, {} as Record<string, number>);
+
+                      const expensesByCategory = monthTransactions
+                        .filter(t => t.type === 'expense')
+                        .reduce((acc, t) => {
+                          const cat = t.category || 'Outros';
+                          acc[cat] = (acc[cat] || 0) + t.amount;
+                          return acc;
+                        }, {} as Record<string, number>);
+
                       return {
                         month: m.name,
                         monthId: m.id,
                         earnings,
                         expenses,
                         loans,
-                        profit: earnings - expenses
+                        profit: earnings - expenses,
+                        earningsByCategory,
+                        expensesByCategory
                       };
                     });
 
@@ -1896,17 +2047,66 @@ export default function App() {
                     const annualExpenses = monthlyData.reduce((acc, m) => acc + m.expenses, 0);
                     const annualProfit = annualEarnings - annualExpenses;
 
+                    // Annual Category Breakdown
+                    const annualEarningsByCategory = transactions
+                      .filter(t => {
+                        const d = parseISO(t.date);
+                        if (d.getFullYear().toString() !== reportYear) return false;
+                        return t.type === 'earning' || (t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros' || (t.category === 'Emprestado' && t.interestAmount && t.interestAmount > 0)));
+                      })
+                      .reduce((acc, t) => {
+                        let cat = t.category || 'Outros';
+                        let amt = t.amount;
+                        if (t.type === 'loan') {
+                          cat = 'Empréstimo';
+                          amt = t.category === 'Emprestado' ? (t.interestAmount || 0) : t.amount;
+                        }
+                        acc[cat] = (acc[cat] || 0) + amt;
+                        return acc;
+                      }, {} as Record<string, number>);
+
+                    const annualExpensesByCategory = transactions
+                      .filter(t => {
+                        const d = parseISO(t.date);
+                        return d.getFullYear().toString() === reportYear && t.type === 'expense';
+                      })
+                      .reduce((acc, t) => {
+                        const cat = t.category || 'Outros';
+                        acc[cat] = (acc[cat] || 0) + t.amount;
+                        return acc;
+                      }, {} as Record<string, number>);
+
                     return (
                       <div className="space-y-8">
                         {/* Annual Summary */}
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Ganhos Anuais ({reportYear})</p>
-                            <p className="text-2xl font-black text-emerald-600">{formatCurrency(annualEarnings)}</p>
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+                            <div>
+                              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Ganhos Anuais ({reportYear})</p>
+                              <p className="text-2xl font-black text-emerald-600">{formatCurrency(annualEarnings)}</p>
+                            </div>
+                            <div className="pt-4 border-t border-slate-50 space-y-1">
+                              {Object.entries(annualEarningsByCategory).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([cat, val]) => (
+                                <div key={cat} className="flex justify-between items-center text-[10px]">
+                                  <span className="text-slate-500">{cat}</span>
+                                  <span className="font-bold text-emerald-600">+{formatCurrency(val as number)}</span>
+                                </div>
+                              ))}
+                            </div>
                           </div>
-                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Despesas Anuais ({reportYear})</p>
-                            <p className="text-2xl font-black text-rose-600">{formatCurrency(annualExpenses)}</p>
+                          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+                            <div>
+                              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Despesas Anuais ({reportYear})</p>
+                              <p className="text-2xl font-black text-rose-600">{formatCurrency(annualExpenses)}</p>
+                            </div>
+                            <div className="pt-4 border-t border-slate-50 space-y-1">
+                              {Object.entries(annualExpensesByCategory).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([cat, val]) => (
+                                <div key={cat} className="flex justify-between items-center text-[10px]">
+                                  <span className="text-slate-500">{cat}</span>
+                                  <span className="font-bold text-rose-600">-{formatCurrency(val as number)}</span>
+                                </div>
+                              ))}
+                            </div>
                           </div>
                           <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm bg-indigo-50/30 border-indigo-100">
                             <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-widest mb-1">Lucro Anual ({reportYear})</p>
@@ -1970,8 +2170,28 @@ export default function App() {
                                   {monthlyData.map(m => (
                                     <tr key={m.monthId} className="hover:bg-slate-50 transition-colors">
                                       <td className="px-6 py-4 font-bold text-slate-700">{m.month}</td>
-                                      <td className="px-6 py-4 text-emerald-600 font-semibold">{formatCurrency(m.earnings)}</td>
-                                      <td className="px-6 py-4 text-rose-600 font-semibold">{formatCurrency(m.expenses)}</td>
+                                      <td className="px-6 py-4">
+                                        <div className="text-emerald-600 font-semibold">{formatCurrency(m.earnings)}</div>
+                                        <div className="mt-1 space-y-0.5">
+                                          {Object.entries(m.earningsByCategory).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([cat, val]) => (
+                                            <div key={cat} className="text-[9px] text-slate-400 flex justify-between gap-2">
+                                              <span>{cat}</span>
+                                              <span>{formatCurrency(val as number)}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </td>
+                                      <td className="px-6 py-4">
+                                        <div className="text-rose-600 font-semibold">{formatCurrency(m.expenses)}</div>
+                                        <div className="mt-1 space-y-0.5">
+                                          {Object.entries(m.expensesByCategory).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([cat, val]) => (
+                                            <div key={cat} className="text-[9px] text-slate-400 flex justify-between gap-2">
+                                              <span>{cat}</span>
+                                              <span>{formatCurrency(val as number)}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </td>
                                       <td className="px-6 py-4">
                                         <span className={cn(
                                           "px-3 py-1 rounded-full text-xs font-bold",
@@ -2083,15 +2303,28 @@ export default function App() {
                       {reportType !== 'loan' && (
                         <div className="bg-slate-900 p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
                           <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full -mr-32 -mt-32 blur-3xl" />
-                          <div className="relative z-10">
-                            <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mb-2">
-                              Total {reportType === 'earning' ? 'Ganhos' : 
-                                     reportType === 'expense' ? 'Despesas' : 
-                                     reportType === 'loan' ? 'Empréstimos' : 'Investimentos'} - {reportMonth}/{reportYear}
-                            </p>
-                            <h3 className="text-5xl font-black tracking-tighter">
-                              {formatCurrency(total)}
-                            </h3>
+                          <div className="relative z-10 space-y-6">
+                            <div>
+                              <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mb-2">
+                                Total {reportType === 'earning' ? 'Ganhos' : 
+                                       reportType === 'expense' ? 'Despesas' : 
+                                       reportType === 'loan' ? 'Empréstimos' : 'Investimentos'} - {reportMonth}/{reportYear}
+                              </p>
+                              <h3 className="text-5xl font-black tracking-tighter">
+                                {formatCurrency(total)}
+                              </h3>
+                            </div>
+                            
+                            <div className="pt-6 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
+                              {Object.entries(byCategory).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([cat, val]) => (
+                                <div key={cat} className="flex justify-between items-center text-xs">
+                                  <span className="text-slate-400 font-medium">{cat}</span>
+                                  <span className={cn("font-bold", reportType === 'expense' ? "text-rose-400" : "text-emerald-400")}>
+                                    {reportType === 'expense' ? '-' : '+'} {formatCurrency(val as number)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
                           </div>
                         </div>
                       )}
@@ -2130,15 +2363,6 @@ export default function App() {
                           </div>
                         </div>
                       )}
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {Object.entries(byCategory).map(([cat, val]) => (
-                          <div key={cat} className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex justify-between items-center">
-                            <span className="font-bold text-slate-600">{cat}</span>
-                            <span className="font-black text-slate-900">{formatCurrency(val as number)}</span>
-                          </div>
-                        ))}
-                      </div>
 
                       <div className="space-y-4">
                         <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Detalhamento por Data</h3>
@@ -2221,10 +2445,10 @@ export default function App() {
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor do Financiamento (R$)</label>
                   <input 
-                    type="number" 
-                    value={calcPrincipal}
-                    onChange={(e) => setCalcPrincipal(e.target.value)}
-                    placeholder="Ex: 10000"
+                    type="text" 
+                    value={formatCurrencyInput(calcPrincipal)}
+                    onChange={(e) => handleCurrencyInputChange(e, setCalcPrincipal)}
+                    placeholder="0,00"
                     className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                   />
                 </div>
@@ -2251,10 +2475,10 @@ export default function App() {
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-600 uppercase tracking-wider">Valor da Parcela (R$)</label>
                   <input 
-                    type="number" 
-                    value={calcInstallment}
-                    onChange={(e) => setCalcInstallment(e.target.value)}
-                    placeholder="Ex: 950"
+                    type="text" 
+                    value={formatCurrencyInput(calcInstallment)}
+                    onChange={(e) => handleCurrencyInputChange(e, setCalcInstallment)}
+                    placeholder="0,00"
                     className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                   />
                 </div>
@@ -2882,10 +3106,9 @@ export default function App() {
                   <div className="relative">
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
-                      type="number" 
-                      step="0.01"
-                      value={coopInitialBalance}
-                      onChange={(e) => setCoopInitialBalance(parseFloat(e.target.value) || 0)}
+                      type="text" 
+                      value={formatCurrencyInput(coopInitialBalance)}
+                      onChange={(e) => handleCurrencyInputChange(e, setCoopInitialBalance, true)}
                       placeholder="0,00"
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                       autoFocus
@@ -3166,11 +3389,10 @@ export default function App() {
                   <div className="relative">
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
-                      type="number" 
-                      step="0.01"
+                      type="text" 
                       required
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
+                      value={formatCurrencyInput(amount)}
+                      onChange={(e) => handleCurrencyInputChange(e, setAmount)}
                       placeholder="0,00"
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                     />
@@ -3190,11 +3412,10 @@ export default function App() {
                       <div className="relative">
                         <TrendingUp className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                         <input 
-                          type="number" 
-                          step="0.01"
+                          type="text" 
                           required
-                          value={interestAmount}
-                          onChange={(e) => setInterestAmount(e.target.value)}
+                          value={formatCurrencyInput(interestAmount)}
+                          onChange={(e) => handleCurrencyInputChange(e, setInterestAmount)}
                           placeholder="0,00"
                           className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                         />
@@ -3206,10 +3427,9 @@ export default function App() {
                       <div className="relative">
                         <Wallet className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                         <input 
-                          type="number" 
-                          step="0.01"
+                          type="text" 
                           readOnly
-                          value={totalToReceive}
+                          value={formatCurrencyInput(totalToReceive)}
                           className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-500 outline-none cursor-not-allowed"
                         />
                       </div>
@@ -3344,10 +3564,9 @@ export default function App() {
                   <div className="relative">
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
-                      type="number" 
-                      step="0.01"
-                      value={initialBalance}
-                      onChange={(e) => setInitialBalance(parseFloat(e.target.value) || 0)}
+                      type="text" 
+                      value={formatCurrencyInput(initialBalance)}
+                      onChange={(e) => handleCurrencyInputChange(e, setInitialBalance, true)}
                       placeholder="0,00"
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                       autoFocus
@@ -3400,10 +3619,9 @@ export default function App() {
                   <div className="relative">
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
-                      type="number" 
-                      step="0.01"
-                      value={initialLoanBalance}
-                      onChange={(e) => setInitialLoanBalance(parseFloat(e.target.value) || 0)}
+                      type="text" 
+                      value={formatCurrencyInput(initialLoanBalance)}
+                      onChange={(e) => handleCurrencyInputChange(e, setInitialLoanBalance, true)}
                       placeholder="0,00"
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                       autoFocus
@@ -3465,11 +3683,10 @@ export default function App() {
                   <div className="relative">
                     <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                     <input 
-                      type="number" 
-                      step="0.01"
+                      type="text" 
                       required
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
+                      value={formatCurrencyInput(amount)}
+                      onChange={(e) => handleCurrencyInputChange(e, setAmount)}
                       placeholder="0,00"
                       className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                     />
