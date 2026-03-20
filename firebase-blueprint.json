@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A financial transaction (earning, expense, loan, etc.)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["earning", "expense", "loan", "cooperative", "investment"] },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "category": { "type": "string" },
+        "personName": { "type": "string" },
+        "interestAmount": { "type": "number" },
+        "totalToReceive": { "type": "number" },
+        "isInstallment": { "type": "boolean" },
+        "installmentsCount": { "type": "number" },
+        "installmentNumber": { "type": "number" },
+        "dueDate": { "type": "string", "format": "date-time" },
+        "referenceMonth": { "type": "string" }
+      },
+      "required": ["id", "type", "description", "amount", "date"]
+    },
+    "Debt": {
+      "title": "Debt",
+      "description": "A recurring debt or bill",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "format": "date-time" },
+        "recurrenceMonths": { "type": "number" },
+        "isPaid": { "type": "boolean" },
+        "paidDate": { "type": "string", "format": "date-time" },
+        "month": { "type": "string" }
+      },
+      "required": ["id", "description", "amount", "dueDate", "month"]
+    },
+    "AppState": {
+      "title": "AppState",
+      "description": "The complete state of the application for a user",
+      "type": "object",
+      "properties": {
+        "transactions": { "type": "array", "items": { "$ref": "Transaction" } },
+        "debts": { "type": "array", "items": { "$ref": "Debt" } },
+        "initial_balance": { "type": "number" },
+        "initial_loan_balance": { "type": "number" },
+        "coop_initial_balance": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "User": {
+      "title": "User",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "user"] }
+      },
+      "required": ["uid", "email"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile document"
+    },
+    "/app_state/{userId}": {
+      "schema": "AppState",
+      "description": "The user's financial data state"
+    }
+  }
+}

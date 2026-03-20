@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Component } from 'react';
 import { 
   PlusCircle, 
   MinusCircle, 
@@ -44,16 +44,81 @@ import {
 } from 'recharts';
 import { Transaction, TransactionType, Debt } from './types';
 
-import { supabase } from './supabase';
-
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: any;
+}
+
+class ErrorBoundary extends Component<any, any> {
+  constructor(props: any) {
+    super(props);
+    (this as any).state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error("ErrorBoundary caught an error", error, errorInfo);
+  }
+
+  render() {
+    const self = this as any;
+    if (self.state.hasError) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+          <div className="bg-white p-8 rounded-2xl shadow-xl max-w-md w-full text-center space-y-4 border border-slate-200">
+            <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mx-auto">
+              <AlertCircle className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-800">Ops! Algo deu errado.</h2>
+            <p className="text-slate-600 text-sm">
+              Ocorreu um erro inesperado no aplicativo. Tente recarregar a página.
+            </p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="w-full py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all"
+            >
+              Recarregar Aplicativo
+            </button>
+            {self.state.error && (
+              <div className="mt-4 p-3 bg-slate-100 rounded-lg text-left overflow-auto max-h-32">
+                <p className="text-[10px] font-mono text-slate-500 break-all">
+                  {self.state.error.toString()}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return self.props.children;
+  }
+}
+
 export default function App() {
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [initialBalance, setInitialBalance] = useState(0);
-  const [initialLoanBalance, setInitialLoanBalance] = useState(0);
+  const [transactions, setTransactions] = useState<Transaction[]>(() => {
+    const saved = localStorage.getItem('app_transactions');
+    return saved ? JSON.parse(saved) : [];
+  });
+  const [initialBalance, setInitialBalance] = useState(() => {
+    const saved = localStorage.getItem('app_initial_balance');
+    return saved ? Number(saved) : 0;
+  });
+  const [initialLoanBalance, setInitialLoanBalance] = useState(() => {
+    const saved = localStorage.getItem('app_initial_loan_balance');
+    return saved ? Number(saved) : 0;
+  });
   const [isInitialBalanceModalOpen, setIsInitialBalanceModalOpen] = useState(false);
   const [isInitialLoanBalanceModalOpen, setIsInitialLoanBalanceModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -61,100 +126,35 @@ export default function App() {
   const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'investments' | 'calculator'>('dashboard');
   const [investmentYearFilter, setInvestmentYearFilter] = useState(format(new Date(), 'yyyy'));
   const [investmentMonthFilter, setInvestmentMonthFilter] = useState(format(new Date(), 'MM'));
-  const [debts, setDebts] = useState<Debt[]>([]);
+  const [debts, setDebts] = useState<Debt[]>(() => {
+    const saved = localStorage.getItem('app_debts');
+    return saved ? JSON.parse(saved) : [];
+  });
   const [isDebtModalOpen, setIsDebtModalOpen] = useState(false);
   const [debtRecurrence, setDebtRecurrence] = useState('1');
   const [selectedDebtId, setSelectedDebtId] = useState<string | null>(null);
   const [debtMonthFilter, setDebtMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [selectedPerson, setSelectedPerson] = useState<string | null>(null);
   const [modalType, setModalType] = useState<TransactionType | null>(null);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error' | 'idle'>('idle');
-  const [lastError, setLastError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
   const [selectedDailyDate, setSelectedDailyDate] = useState(format(new Date(), 'yyyy-MM-dd'));
-  const [coopInitialBalance, setCoopInitialBalance] = useState(0);
+  const [coopInitialBalance, setCoopInitialBalance] = useState(() => {
+    const saved = localStorage.getItem('app_coop_initial_balance');
+    return saved ? Number(saved) : 0;
+  });
   const [coopMonthFilter, setCoopMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [isCoopInitialBalanceModalOpen, setIsCoopInitialBalanceModalOpen] = useState(false);
   const [isCoopHistoryModalOpen, setIsCoopHistoryModalOpen] = useState(false);
 
-  // Supabase Sync Logic
+  // Save to localStorage
   React.useEffect(() => {
-    const fetchData = async () => {
-      setIsSyncing(true);
-      setSyncStatus('syncing');
-      try {
-        const { data, error } = await supabase.from('app_state').select('*').eq('id', 1).maybeSingle();
-        
-        if (error) {
-          console.error('Erro ao buscar dados do Supabase:', error.message);
-          setLastError(error.message);
-          setSyncStatus('error');
-          return;
-        }
-
-        if (data) {
-          if (data.transactions) setTransactions(data.transactions);
-          if (data.debts) setDebts(data.debts);
-          if (data.initial_balance !== undefined) setInitialBalance(data.initial_balance);
-          if (data.initial_loan_balance !== undefined) setInitialLoanBalance(data.initial_loan_balance);
-          if (data.coop_initial_balance !== undefined) setCoopInitialBalance(data.coop_initial_balance);
-          setSyncStatus('synced');
-        } else {
-          console.log('Nenhum dado encontrado no Supabase. Iniciando com estado local.');
-          setSyncStatus('idle');
-        }
-      } catch (error) {
-        console.error('Erro inesperado na conexão com Supabase:', error);
-        setSyncStatus('error');
-      } finally {
-        setIsSyncing(false);
-      }
-    };
-    fetchData();
-  }, []);
-
-  // Save transactions
-  React.useEffect(() => {
-    const saveTransactions = async () => {
-      if (isSyncing) return;
-      
-      setSyncStatus('syncing');
-      try {
-        console.log('Tentando salvar dados...', { transactions: transactions.length, debts: debts.length });
-        
-        const { data, error } = await supabase
-          .from('app_state')
-          .upsert({ 
-            id: 1, 
-            transactions, 
-            debts, 
-            initial_balance: initialBalance, 
-            initial_loan_balance: initialLoanBalance,
-            coop_initial_balance: coopInitialBalance,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'id' })
-          .select();
-
-        if (error) {
-          console.error('Erro detalhado do Supabase:', error);
-          setLastError(error.message || JSON.stringify(error));
-          setSyncStatus('error');
-        } else {
-          console.log('Resposta do Supabase:', data);
-          setLastError(null);
-          setSyncStatus('synced');
-        }
-      } catch (error) {
-        console.error('Erro de exceção ao salvar:', error);
-        setSyncStatus('error');
-      }
-    };
-
-    const timeout = setTimeout(saveTransactions, 1500);
-    return () => clearTimeout(timeout);
-  }, [transactions, debts, initialBalance, initialLoanBalance, isSyncing]);
+    localStorage.setItem('app_transactions', JSON.stringify(transactions));
+    localStorage.setItem('app_debts', JSON.stringify(debts));
+    localStorage.setItem('app_initial_balance', initialBalance.toString());
+    localStorage.setItem('app_initial_loan_balance', initialLoanBalance.toString());
+    localStorage.setItem('app_coop_initial_balance', coopInitialBalance.toString());
+  }, [transactions, debts, initialBalance, initialLoanBalance, coopInitialBalance]);
 
   // Report state
   const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | 'profit' | null>(null);
@@ -725,7 +725,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-slate-900 font-sans pb-12">
+    <ErrorBoundary>
+      <div className="min-h-screen bg-[#F8F9FA] text-slate-900 font-sans pb-12">
       {/* Sidebar Overlay */}
       <AnimatePresence>
         {isSidebarOpen && (
@@ -872,31 +873,6 @@ export default function App() {
                 <Wallet className="text-white w-5 h-5" />
               </div>
               <h1 className="font-bold text-lg tracking-tight">FinançasPro</h1>
-              {syncStatus === 'syncing' && (
-                <div className="flex items-center gap-2 px-2 py-1 bg-indigo-50 rounded-md animate-pulse ml-2">
-                  <div className="w-1.5 h-1.5 bg-indigo-600 rounded-full"></div>
-                  <span className="text-[10px] font-bold text-indigo-600 uppercase tracking-widest hidden xs:block">Sincronizando</span>
-                </div>
-              )}
-              {syncStatus === 'synced' && (
-                <div className="flex items-center gap-2 px-2 py-1 bg-emerald-50 rounded-md ml-2">
-                  <CheckCircle className="w-3 h-3 text-emerald-600" />
-                  <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest hidden xs:block">Salvo</span>
-                </div>
-              )}
-              {syncStatus === 'error' && (
-                <div className="flex flex-col items-start ml-2">
-                  <div className="flex items-center gap-2 px-2 py-1 bg-rose-50 rounded-md">
-                    <AlertCircle className="w-3 h-3 text-rose-600" />
-                    <span className="text-[10px] font-bold text-rose-600 uppercase tracking-widest hidden xs:block">Erro de Sincronização</span>
-                  </div>
-                  {lastError && (
-                    <span className="text-[8px] text-rose-400 mt-0.5 max-w-[150px] truncate" title={lastError}>
-                      {lastError}
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
           </div>
           <div className="text-sm font-medium text-slate-500 hidden sm:block">
@@ -3744,6 +3720,9 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Debt Modal */}
     </div>
+    </ErrorBoundary>
   );
 }
