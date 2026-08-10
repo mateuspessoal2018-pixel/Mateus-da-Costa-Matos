@@ -21,7 +21,15 @@ import {
   Calculator,
   CheckCircle,
   Pencil,
-  Trash2
+  Trash2,
+  Download,
+  Upload,
+  HardDrive,
+  Copy,
+  Check,
+  FileJson,
+  FolderUp,
+  RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, isSameDay, parseISO } from 'date-fns';
@@ -146,6 +154,189 @@ export default function App() {
   const [coopMonthFilter, setCoopMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [isCoopInitialBalanceModalOpen, setIsCoopInitialBalanceModalOpen] = useState(false);
   const [isCoopHistoryModalOpen, setIsCoopHistoryModalOpen] = useState(false);
+
+  // Backup states
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [backupPastedText, setBackupPastedText] = useState('');
+  const [showPasteArea, setShowPasteArea] = useState(false);
+  const [pendingBackupData, setPendingBackupData] = useState<{
+    transactions: Transaction[];
+    debts: Debt[];
+    initialBalance: number;
+    initialLoanBalance: number;
+    coopInitialBalance: number;
+    exportDate?: string;
+  } | null>(null);
+  const [backupMessage, setBackupMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isCopied, setIsCopied] = useState(false);
+
+  // Backup & Restore Handlers
+  const handleExportBackup = () => {
+    try {
+      const backupData = {
+        version: 1,
+        exportDate: new Date().toISOString(),
+        appName: "FinançasPro",
+        initialBalance,
+        initialLoanBalance,
+        coopInitialBalance,
+        transactions,
+        debts
+      };
+
+      const jsonString = JSON.stringify(backupData, null, 2);
+      const blob = new Blob([jsonString], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      
+      const dateStr = format(new Date(), 'yyyy-MM-dd_HH-mm');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `financas_backup_${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setBackupMessage({
+        type: 'success',
+        text: 'Arquivo de backup baixado com sucesso!'
+      });
+    } catch (err: any) {
+      setBackupMessage({
+        type: 'error',
+        text: 'Erro ao gerar arquivo de backup.'
+      });
+    }
+  };
+
+  const handleCopyBackup = () => {
+    try {
+      const backupData = {
+        version: 1,
+        exportDate: new Date().toISOString(),
+        appName: "FinançasPro",
+        initialBalance,
+        initialLoanBalance,
+        coopInitialBalance,
+        transactions,
+        debts
+      };
+
+      const jsonString = JSON.stringify(backupData, null, 2);
+      navigator.clipboard.writeText(jsonString).then(() => {
+        setIsCopied(true);
+        setBackupMessage({
+          type: 'success',
+          text: 'Dados de backup copiados para a área de transferência!'
+        });
+        setTimeout(() => setIsCopied(false), 3000);
+      }).catch(() => {
+        setBackupMessage({
+          type: 'error',
+          text: 'Não foi possível copiar automaticamente. Utilize o botão de baixar arquivo.'
+        });
+      });
+    } catch (err: any) {
+      setBackupMessage({
+        type: 'error',
+        text: 'Erro ao processar dados de backup.'
+      });
+    }
+  };
+
+  const parseBackupText = (text: string) => {
+    try {
+      const parsed = JSON.parse(text);
+      let newTransactions: Transaction[] = [];
+      let newDebts: Debt[] = [];
+      let newInitBal = 0;
+      let newInitLoanBal = 0;
+      let newCoopInitBal = 0;
+      let exportDate = parsed?.exportDate;
+
+      if (Array.isArray(parsed)) {
+        newTransactions = parsed;
+      } else if (typeof parsed === 'object' && parsed !== null) {
+        if (Array.isArray(parsed.transactions)) newTransactions = parsed.transactions;
+        if (Array.isArray(parsed.debts)) newDebts = parsed.debts;
+        if (typeof parsed.initialBalance === 'number') newInitBal = parsed.initialBalance;
+        if (typeof parsed.initialLoanBalance === 'number') newInitLoanBal = parsed.initialLoanBalance;
+        if (typeof parsed.coopInitialBalance === 'number') newCoopInitBal = parsed.coopInitialBalance;
+      } else {
+        throw new Error("Formato de arquivo inválido.");
+      }
+
+      setPendingBackupData({
+        transactions: newTransactions,
+        debts: newDebts,
+        initialBalance: newInitBal,
+        initialLoanBalance: newInitLoanBal,
+        coopInitialBalance: newCoopInitBal,
+        exportDate
+      });
+      setBackupMessage(null);
+    } catch (e: any) {
+      setBackupMessage({
+        type: 'error',
+        text: 'O arquivo ou texto fornecido não é um JSON de backup válido.'
+      });
+      setPendingBackupData(null);
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (content) {
+        parseBackupText(content);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const applyRestore = (mode: 'replace' | 'merge') => {
+    if (!pendingBackupData) return;
+
+    if (mode === 'replace') {
+      setTransactions(pendingBackupData.transactions);
+      setDebts(pendingBackupData.debts);
+      setInitialBalance(pendingBackupData.initialBalance);
+      setInitialLoanBalance(pendingBackupData.initialLoanBalance);
+      setCoopInitialBalance(pendingBackupData.coopInitialBalance);
+      
+      setBackupMessage({
+        type: 'success',
+        text: `Dados restaurados e substituídos com sucesso! (${pendingBackupData.transactions.length} transações e ${pendingBackupData.debts.length} dívidas)`
+      });
+    } else {
+      // Merge
+      const existingTxIds = new Set(transactions.map(t => t.id));
+      const newTxs = pendingBackupData.transactions.filter(t => !existingTxIds.has(t.id));
+      
+      const existingDebtIds = new Set(debts.map(d => d.id));
+      const newDebtsList = pendingBackupData.debts.filter(d => !existingDebtIds.has(d.id));
+
+      setTransactions([...transactions, ...newTxs]);
+      setDebts([...debts, ...newDebtsList]);
+      if (pendingBackupData.initialBalance) setInitialBalance(pendingBackupData.initialBalance);
+      if (pendingBackupData.initialLoanBalance) setInitialLoanBalance(pendingBackupData.initialLoanBalance);
+      if (pendingBackupData.coopInitialBalance) setCoopInitialBalance(pendingBackupData.coopInitialBalance);
+
+      setBackupMessage({
+        type: 'success',
+        text: `Dados mesclados com sucesso! (+${newTxs.length} novas transações, +${newDebtsList.length} novas dívidas)`
+      });
+    }
+
+    setPendingBackupData(null);
+    setBackupPastedText('');
+    setShowPasteArea(false);
+  };
 
   // Save to localStorage
   React.useEffect(() => {
@@ -848,6 +1039,17 @@ export default function App() {
                   <Calculator className="w-5 h-5" />
                   Calculadora Financeira
                 </button>
+
+                <div className="mt-4 pt-4 border-t border-slate-100">
+                  <p className="px-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Dados e Armazenamento</p>
+                  <button 
+                    onClick={() => { setIsSidebarOpen(false); setIsBackupModalOpen(true); setBackupMessage(null); setPendingBackupData(null); }}
+                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium text-indigo-600 hover:bg-indigo-50"
+                  >
+                    <HardDrive className="w-5 h-5" />
+                    Backup e Restauração
+                  </button>
+                </div>
               </nav>
 
               <div className="pt-6 border-t border-slate-100 text-center">
@@ -875,8 +1077,19 @@ export default function App() {
               <h1 className="font-bold text-lg tracking-tight">FinançasPro</h1>
             </div>
           </div>
-          <div className="text-sm font-medium text-slate-500 hidden sm:block">
-            {format(today, "EEEE, d 'de' MMMM", { locale: ptBR })}
+          
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => { setIsBackupModalOpen(true); setBackupMessage(null); setPendingBackupData(null); }}
+              className="flex items-center gap-2 px-3.5 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 active:scale-95 rounded-xl text-xs font-bold transition-all border border-indigo-100 shadow-sm"
+              title="Fazer Backup ou Restaurar Dados"
+            >
+              <HardDrive className="w-4 h-4 text-indigo-600" />
+              <span>Backup</span>
+            </button>
+            <div className="text-sm font-medium text-slate-500 hidden sm:block">
+              {format(today, "EEEE, d 'de' MMMM", { locale: ptBR })}
+            </div>
           </div>
         </div>
       </header>
@@ -3722,6 +3935,224 @@ export default function App() {
       </AnimatePresence>
 
       {/* Debt Modal */}
+      {/* Backup and Restore Modal */}
+      <AnimatePresence>
+        {isBackupModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-100 max-h-[90vh] flex flex-col"
+            >
+              {/* Modal Header */}
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-indigo-100 text-indigo-600 rounded-2xl">
+                    <HardDrive className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-800">Backup e Restauração</h3>
+                    <p className="text-xs text-slate-500">Salve ou transfira seus dados entre celular e PC</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => {
+                    setIsBackupModalOpen(false);
+                    setPendingBackupData(null);
+                    setBackupMessage(null);
+                    setShowPasteArea(false);
+                  }}
+                  className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-all"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Content */}
+              <div className="p-6 overflow-y-auto space-y-6 flex-1">
+                {backupMessage && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className={cn(
+                      "p-4 rounded-2xl text-xs font-medium flex items-start gap-3 border",
+                      backupMessage.type === 'success' 
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200" 
+                        : "bg-rose-50 text-rose-800 border-rose-200"
+                    )}
+                  >
+                    {backupMessage.type === 'success' ? (
+                      <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <span className="flex-1 leading-relaxed">{backupMessage.text}</span>
+                  </motion.div>
+                )}
+
+                {/* Section 1: Export / Download Backup */}
+                <div className="bg-indigo-50/60 rounded-2xl p-5 border border-indigo-100/80 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Download className="w-5 h-5 text-indigo-600" />
+                    <h4 className="font-bold text-slate-800 text-sm">1. Fazer Backup (Exportar Dados)</h4>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Gere um arquivo de segurança com todas as suas transações, dívidas e saldos. Baixe o arquivo para guardar no seu Celular ou PC.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2 text-center py-2 bg-white/80 rounded-xl p-2 border border-indigo-100">
+                    <div>
+                      <p className="text-[10px] text-slate-400 font-bold uppercase">Transações</p>
+                      <p className="text-sm font-extrabold text-indigo-600">{transactions.length}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-400 font-bold uppercase">Dívidas</p>
+                      <p className="text-sm font-extrabold text-indigo-600">{debts.length}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                    <button
+                      onClick={handleExportBackup}
+                      className="flex-1 py-3 px-4 bg-indigo-600 text-white rounded-xl font-bold text-xs hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 flex items-center justify-center gap-2"
+                    >
+                      <Download className="w-4 h-4" />
+                      Baixar Arquivo (.json)
+                    </button>
+                    <button
+                      onClick={handleCopyBackup}
+                      className="py-3 px-4 bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
+                    >
+                      {isCopied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      {isCopied ? 'Copiado!' : 'Copiar Dados'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 2: Import / Restore Backup */}
+                <div className="bg-slate-50 rounded-2xl p-5 border border-slate-200/80 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Upload className="w-5 h-5 text-emerald-600" />
+                    <h4 className="font-bold text-slate-800 text-sm">2. Restaurar Backup (Importar Dados)</h4>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Carregue um arquivo de backup (.json) previamente baixado para restaurar ou transferir seus dados para este dispositivo.
+                  </p>
+
+                  {!pendingBackupData ? (
+                    <div className="space-y-3">
+                      <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-5 cursor-pointer bg-white transition-all group">
+                        <FolderUp className="w-8 h-8 text-slate-400 group-hover:text-indigo-600 transition-colors mb-2" />
+                        <span className="text-xs font-bold text-slate-700 group-hover:text-indigo-600 transition-colors">
+                          Clique para Selecionar o Arquivo (.json)
+                        </span>
+                        <span className="text-[10px] text-slate-400 mt-0.5">Funciona no Celular e no Computador</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={handleFileUpload}
+                          className="hidden"
+                        />
+                      </label>
+
+                      <div className="text-center pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowPasteArea(!showPasteArea)}
+                          className="text-xs text-indigo-600 hover:underline font-semibold"
+                        >
+                          {showPasteArea ? 'Ocultar colar código' : 'Ou colar o código JSON do backup'}
+                        </button>
+                      </div>
+
+                      {showPasteArea && (
+                        <div className="space-y-2 pt-2">
+                          <textarea
+                            rows={4}
+                            value={backupPastedText}
+                            onChange={(e) => setBackupPastedText(e.target.value)}
+                            placeholder="Cole aqui o conteúdo do arquivo de backup (JSON)..."
+                            className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none resize-none bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => parseBackupText(backupPastedText)}
+                            disabled={!backupPastedText.trim()}
+                            className="w-full py-2.5 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-900 disabled:opacity-50 transition-all"
+                          >
+                            Analisar Código do Backup
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    /* Pending Backup Preview and Choice */
+                    <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-4 space-y-4">
+                      <div className="flex items-center gap-2">
+                        <FileJson className="w-5 h-5 text-emerald-600" />
+                        <div>
+                          <h5 className="text-xs font-bold text-emerald-900">Backup Válido Encontrado!</h5>
+                          {pendingBackupData.exportDate && (
+                            <p className="text-[10px] text-emerald-700">
+                              Gerado em: {format(parseISO(pendingBackupData.exportDate), "dd/MM/yyyy 'às' HH:mm")}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs bg-white/90 p-3 rounded-xl border border-emerald-100">
+                        <div>
+                          <span className="text-slate-400">Transações: </span>
+                          <strong className="text-slate-800">{pendingBackupData.transactions.length}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Dívidas: </span>
+                          <strong className="text-slate-800">{pendingBackupData.debts.length}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Saldo Inicial: </span>
+                          <strong className="text-slate-800">R$ {pendingBackupData.initialBalance.toFixed(2)}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Empréstimos: </span>
+                          <strong className="text-slate-800">R$ {pendingBackupData.initialLoanBalance.toFixed(2)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 pt-1">
+                        <button
+                          onClick={() => applyRestore('replace')}
+                          className="w-full py-3 bg-emerald-600 text-white rounded-xl font-bold text-xs hover:bg-emerald-700 transition-all shadow-md shadow-emerald-100 flex items-center justify-center gap-2"
+                        >
+                          <Check className="w-4 h-4" />
+                          Restaurar e Substituir Dados Atuais
+                        </button>
+                        
+                        <button
+                          onClick={() => applyRestore('merge')}
+                          className="w-full py-2.5 bg-white text-emerald-800 border border-emerald-300 hover:bg-emerald-50 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                          Mesclar com Dados Atuais (Adicionar novos)
+                        </button>
+
+                        <button
+                          onClick={() => setPendingBackupData(null)}
+                          className="w-full py-2 text-slate-500 hover:text-slate-700 text-xs font-semibold text-center block"
+                        >
+                          Cancelar e Escolher Outro Arquivo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
     </div>
     </ErrorBoundary>
   );
