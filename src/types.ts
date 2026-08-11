@@ -1,4 +1,38 @@
-export type TransactionType = 'earning' | 'expense' | 'loan' | 'cooperative' | 'investment';
+export type TransactionType = 'earning' | 'expense' | 'loan' | 'cooperative' | 'investment' | 'temp_movement';
+
+export interface CreditCard {
+  id: string;
+  name: string; // e.g., "Nubank", "Itaú", "Bradesco"
+  limit: number;
+  closingDay: number; // Day of the month the invoice closes (1-31)
+  dueDay: number; // Day of the month the invoice is due (1-31)
+  color?: string; // Hex or gradient key
+  lastDigits?: string; // e.g., "4321"
+}
+
+export interface CardPurchase {
+  id: string;
+  cardId: string;
+  description: string;
+  amount: number; // Total amount of purchase
+  date: string; // YYYY-MM-DD
+  installmentsCount: number; // Number of installments (1 for cash)
+  category?: string;
+  notes?: string;
+  isThirdParty?: boolean;
+  thirdPartyName?: string;
+  isThirdPartyPaid?: boolean;
+  thirdPartyPaidDate?: string;
+}
+
+export interface CardInvoicePayment {
+  id: string;
+  cardId: string;
+  month: string; // "YYYY-MM"
+  paidAmount: number;
+  paidDate: string; // YYYY-MM-DD
+  transactionId?: string; // Linked expense transaction ID
+}
 
 export interface Transaction {
   id: string;
@@ -7,6 +41,7 @@ export interface Transaction {
   amount: number;
   date: string;
   category?: string;
+  subCategory?: string;
   personName?: string;
   interestAmount?: number;
   totalToReceive?: number;
@@ -15,6 +50,7 @@ export interface Transaction {
   installmentNumber?: number;
   dueDate?: string;
   referenceMonth?: string;
+  isReturned?: boolean;
 }
 
 export interface Debt {
@@ -31,4 +67,8 @@ export interface Debt {
 export interface FinancialState {
   transactions: Transaction[];
   debts: Debt[];
+  creditCards?: CreditCard[];
+  cardPurchases?: CardPurchase[];
+  cardInvoicePayments?: CardInvoicePayment[];
 }
+

@@ -16,7 +16,7 @@ import {
   Menu,
   FileText,
   AlertCircle,
-  CreditCard,
+  CreditCard as CreditCardIcon,
   Search,
   Calculator,
   CheckCircle,
@@ -29,10 +29,18 @@ import {
   Check,
   FileJson,
   FolderUp,
-  RefreshCw
+  RefreshCw,
+  Clock,
+  Bell,
+  BellRing,
+  AlertTriangle,
+  ShoppingBag,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { format, isSameDay, parseISO } from 'date-fns';
+import { format, isSameDay, parseISO, addDays, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -50,7 +58,7 @@ import {
   AreaChart,
   Area
 } from 'recharts';
-import { Transaction, TransactionType, Debt } from './types';
+import type { Transaction, TransactionType, Debt, CreditCard, CardPurchase, CardInvoicePayment } from './types';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -131,9 +139,9 @@ export default function App() {
   const [isInitialLoanBalanceModalOpen, setIsInitialLoanBalanceModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'investments' | 'calculator'>('dashboard');
+  const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'investments' | 'calculator' | 'cards'>('dashboard');
   const [investmentYearFilter, setInvestmentYearFilter] = useState(format(new Date(), 'yyyy'));
-  const [investmentMonthFilter, setInvestmentMonthFilter] = useState(format(new Date(), 'MM'));
+  const [investmentMonthFilter, setInvestmentMonthFilter] = useState('all');
   const [debts, setDebts] = useState<Debt[]>(() => {
     const saved = localStorage.getItem('app_debts');
     return saved ? JSON.parse(saved) : [];
@@ -155,6 +163,62 @@ export default function App() {
   const [isCoopInitialBalanceModalOpen, setIsCoopInitialBalanceModalOpen] = useState(false);
   const [isCoopHistoryModalOpen, setIsCoopHistoryModalOpen] = useState(false);
 
+  // Credit Cards state
+  const [creditCards, setCreditCards] = useState<CreditCard[]>(() => {
+    const saved = localStorage.getItem('app_credit_cards');
+    if (saved) {
+      try { return JSON.parse(saved); } catch (e) { return []; }
+    }
+    return [
+      { id: 'card-1', name: 'Nubank', limit: 4000, closingDay: 25, dueDay: 5, color: 'from-purple-600 to-indigo-700', lastDigits: '4321' },
+      { id: 'card-2', name: 'Itaú', limit: 6000, closingDay: 15, dueDay: 25, color: 'from-orange-500 to-amber-600', lastDigits: '8890' }
+    ];
+  });
+
+  const [cardPurchases, setCardPurchases] = useState<CardPurchase[]>(() => {
+    const saved = localStorage.getItem('app_card_purchases');
+    if (saved) {
+      try { return JSON.parse(saved); } catch (e) { return []; }
+    }
+    return [];
+  });
+
+  const [cardInvoicePayments, setCardInvoicePayments] = useState<CardInvoicePayment[]>(() => {
+    const saved = localStorage.getItem('app_card_invoice_payments');
+    if (saved) {
+      try { return JSON.parse(saved); } catch (e) { return []; }
+    }
+    return [];
+  });
+
+  // Credit Card Modals & Form states
+  const [isCardModalOpen, setIsCardModalOpen] = useState(false);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [cardName, setCardName] = useState('');
+  const [cardLimit, setCardLimit] = useState('');
+  const [cardClosingDay, setCardClosingDay] = useState('25');
+  const [cardDueDay, setCardDueDay] = useState('5');
+  const [cardColor, setCardColor] = useState('from-purple-600 to-indigo-700');
+  const [cardLastDigits, setCardLastDigits] = useState('');
+
+  const [isCardPurchaseModalOpen, setIsCardPurchaseModalOpen] = useState(false);
+  const [editingCardPurchaseId, setEditingCardPurchaseId] = useState<string | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string>('');
+  const [cardPurchaseDescription, setCardPurchaseDescription] = useState('');
+  const [cardPurchaseAmount, setCardPurchaseAmount] = useState('');
+  const [cardPurchaseDate, setCardPurchaseDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [cardPurchaseInstallments, setCardPurchaseInstallments] = useState('1');
+  const [cardPurchaseCategory, setCardPurchaseCategory] = useState('Geral');
+  const [isThirdPartyPurchase, setIsThirdPartyPurchase] = useState(false);
+  const [thirdPartyName, setThirdPartyName] = useState('');
+
+  // Invoice Filter state
+  const [selectedCardIdForFilter, setSelectedCardIdForFilter] = useState<string>('all');
+  const [cardInvoiceMonthFilter, setCardInvoiceMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
+
+  // Debt Notifications state
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+
   // Backup states
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [backupPastedText, setBackupPastedText] = useState('');
@@ -165,6 +229,9 @@ export default function App() {
     initialBalance: number;
     initialLoanBalance: number;
     coopInitialBalance: number;
+    creditCards?: CreditCard[];
+    cardPurchases?: CardPurchase[];
+    cardInvoicePayments?: CardInvoicePayment[];
     exportDate?: string;
   } | null>(null);
   const [backupMessage, setBackupMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -181,7 +248,10 @@ export default function App() {
         initialLoanBalance,
         coopInitialBalance,
         transactions,
-        debts
+        debts,
+        creditCards,
+        cardPurchases,
+        cardInvoicePayments
       };
 
       const jsonString = JSON.stringify(backupData, null, 2);
@@ -219,7 +289,10 @@ export default function App() {
         initialLoanBalance,
         coopInitialBalance,
         transactions,
-        debts
+        debts,
+        creditCards,
+        cardPurchases,
+        cardInvoicePayments
       };
 
       const jsonString = JSON.stringify(backupData, null, 2);
@@ -252,6 +325,9 @@ export default function App() {
       let newInitBal = 0;
       let newInitLoanBal = 0;
       let newCoopInitBal = 0;
+      let newCreditCards: CreditCard[] = [];
+      let newCardPurchases: CardPurchase[] = [];
+      let newCardInvoicePayments: CardInvoicePayment[] = [];
       let exportDate = parsed?.exportDate;
 
       if (Array.isArray(parsed)) {
@@ -262,6 +338,9 @@ export default function App() {
         if (typeof parsed.initialBalance === 'number') newInitBal = parsed.initialBalance;
         if (typeof parsed.initialLoanBalance === 'number') newInitLoanBal = parsed.initialLoanBalance;
         if (typeof parsed.coopInitialBalance === 'number') newCoopInitBal = parsed.coopInitialBalance;
+        if (Array.isArray(parsed.creditCards)) newCreditCards = parsed.creditCards;
+        if (Array.isArray(parsed.cardPurchases)) newCardPurchases = parsed.cardPurchases;
+        if (Array.isArray(parsed.cardInvoicePayments)) newCardInvoicePayments = parsed.cardInvoicePayments;
       } else {
         throw new Error("Formato de arquivo inválido.");
       }
@@ -272,6 +351,9 @@ export default function App() {
         initialBalance: newInitBal,
         initialLoanBalance: newInitLoanBal,
         coopInitialBalance: newCoopInitBal,
+        creditCards: newCreditCards,
+        cardPurchases: newCardPurchases,
+        cardInvoicePayments: newCardInvoicePayments,
         exportDate
       });
       setBackupMessage(null);
@@ -308,6 +390,9 @@ export default function App() {
       setInitialBalance(pendingBackupData.initialBalance);
       setInitialLoanBalance(pendingBackupData.initialLoanBalance);
       setCoopInitialBalance(pendingBackupData.coopInitialBalance);
+      if (pendingBackupData.creditCards?.length) setCreditCards(pendingBackupData.creditCards);
+      if (pendingBackupData.cardPurchases?.length) setCardPurchases(pendingBackupData.cardPurchases);
+      if (pendingBackupData.cardInvoicePayments?.length) setCardInvoicePayments(pendingBackupData.cardInvoicePayments);
       
       setBackupMessage({
         type: 'success',
@@ -327,6 +412,18 @@ export default function App() {
       if (pendingBackupData.initialLoanBalance) setInitialLoanBalance(pendingBackupData.initialLoanBalance);
       if (pendingBackupData.coopInitialBalance) setCoopInitialBalance(pendingBackupData.coopInitialBalance);
 
+      if (pendingBackupData.creditCards?.length) {
+        const cardIds = new Set(creditCards.map(c => c.id));
+        const extraCards = pendingBackupData.creditCards.filter(c => !cardIds.has(c.id));
+        setCreditCards([...creditCards, ...extraCards]);
+      }
+
+      if (pendingBackupData.cardPurchases?.length) {
+        const cpIds = new Set(cardPurchases.map(cp => cp.id));
+        const extraCP = pendingBackupData.cardPurchases.filter(cp => !cpIds.has(cp.id));
+        setCardPurchases([...cardPurchases, ...extraCP]);
+      }
+
       setBackupMessage({
         type: 'success',
         text: `Dados mesclados com sucesso! (+${newTxs.length} novas transações, +${newDebtsList.length} novas dívidas)`
@@ -345,7 +442,321 @@ export default function App() {
     localStorage.setItem('app_initial_balance', initialBalance.toString());
     localStorage.setItem('app_initial_loan_balance', initialLoanBalance.toString());
     localStorage.setItem('app_coop_initial_balance', coopInitialBalance.toString());
-  }, [transactions, debts, initialBalance, initialLoanBalance, coopInitialBalance]);
+    localStorage.setItem('app_credit_cards', JSON.stringify(creditCards));
+    localStorage.setItem('app_card_purchases', JSON.stringify(cardPurchases));
+    localStorage.setItem('app_card_invoice_payments', JSON.stringify(cardInvoicePayments));
+  }, [transactions, debts, initialBalance, initialLoanBalance, coopInitialBalance, creditCards, cardPurchases, cardInvoicePayments]);
+
+  // Investment Classification Helpers
+  const isInvestmentTx = (t: Transaction) => {
+    if (t.type !== 'investment') return false;
+    if (t.category === 'Resgate' || t.category === 'ResgateInvest') return false;
+    if (t.description && t.description.toLowerCase().startsWith('resgate')) return false;
+    return true;
+  };
+
+  const isRedemptionTx = (t: Transaction) => {
+    if (t.type !== 'investment') return false;
+    if (t.category === 'Resgate' || t.category === 'ResgateInvest') return true;
+    if (t.description && t.description.toLowerCase().startsWith('resgate')) return true;
+    return false;
+  };
+
+  const getInvestmentAsset = (t: Transaction): string => {
+    if (t.subCategory && t.subCategory.trim()) {
+      return t.subCategory.trim();
+    }
+    if (t.description && t.description.includes(':')) {
+      const parts = t.description.split(':');
+      if (parts.length > 1) {
+        const assetPart = parts[1].split('-')[0].trim();
+        if (assetPart) return assetPart;
+      }
+    }
+    if (t.category && t.category !== 'Investimento' && t.category !== 'ResgateInvest' && t.category !== 'Resgate') {
+      return t.category;
+    }
+    return 'Outros';
+  };
+
+  // Debt Notifications Memo
+  const debtNotifications = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const in7DaysStr = format(addDays(new Date(), 7), 'yyyy-MM-dd');
+
+    const unpaidDebts = debts.filter(d => !d.isPaid);
+
+    const overdue = unpaidDebts.filter(d => d.dueDate < todayStr);
+    const dueToday = unpaidDebts.filter(d => d.dueDate === todayStr);
+    const dueSoon = unpaidDebts.filter(d => d.dueDate > todayStr && d.dueDate <= in7DaysStr);
+
+    return {
+      overdue,
+      dueToday,
+      dueSoon,
+      totalAlerts: overdue.length + dueToday.length + dueSoon.length
+    };
+  }, [debts]);
+
+  // Card Invoice Calculations
+  const getInvoiceMonthForPurchase = (purchaseDateStr: string, closingDay: number, installmentIndex: number = 0): string => {
+    if (!purchaseDateStr) return format(new Date(), 'yyyy-MM');
+    const parts = purchaseDateStr.split('-');
+    if (parts.length < 3) return format(new Date(), 'yyyy-MM');
+    
+    let year = parseInt(parts[0], 10);
+    let month = parseInt(parts[1], 10);
+    const day = parseInt(parts[2], 10);
+
+    if (day > closingDay) {
+      month += 1;
+      if (month > 12) {
+        month = 1;
+        year += 1;
+      }
+    }
+
+    month += installmentIndex;
+    while (month > 12) {
+      month -= 12;
+      year += 1;
+    }
+
+    return `${year}-${month.toString().padStart(2, '0')}`;
+  };
+
+  const getCardInvoiceSummary = (card: CreditCard, targetMonth: string) => {
+    const purchasesForCard = cardPurchases.filter(p => p.cardId === card.id);
+    
+    interface InvoiceItem {
+      purchaseId: string;
+      description: string;
+      date: string;
+      category?: string;
+      installmentNumber: number;
+      installmentsTotal: number;
+      amount: number;
+      isThirdParty?: boolean;
+      thirdPartyName?: string;
+      isThirdPartyPaid?: boolean;
+      thirdPartyPaidDate?: string;
+    }
+
+    const items: InvoiceItem[] = [];
+    let totalAmount = 0;
+    let thirdPartyTotalAmount = 0;
+
+    purchasesForCard.forEach(p => {
+      const count = p.installmentsCount || 1;
+      const installmentAmount = p.amount / count;
+
+      for (let i = 0; i < count; i++) {
+        const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, i);
+        if (invMonth === targetMonth) {
+          if (!p.isThirdParty) {
+            totalAmount += installmentAmount;
+          } else {
+            thirdPartyTotalAmount += installmentAmount;
+          }
+          items.push({
+            purchaseId: p.id,
+            description: p.description,
+            date: p.date,
+            category: p.category,
+            installmentNumber: i + 1,
+            installmentsTotal: count,
+            amount: installmentAmount,
+            isThirdParty: p.isThirdParty,
+            thirdPartyName: p.thirdPartyName,
+            isThirdPartyPaid: p.isThirdPartyPaid,
+            thirdPartyPaidDate: p.thirdPartyPaidDate
+          });
+        }
+      }
+    });
+
+    const payment = cardInvoicePayments.find(p => p.cardId === card.id && p.month === targetMonth);
+    const isPaid = !!payment;
+
+    return {
+      card,
+      targetMonth,
+      totalAmount,
+      thirdPartyTotalAmount,
+      items,
+      isPaid,
+      paidDate: payment?.paidDate,
+      paidAmount: payment?.paidAmount
+    };
+  };
+
+  // Card & Purchase Handlers
+  const handleSaveCard = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cardName) return;
+
+    const numLimit = parseFloat(cardLimit) || 0;
+    const closing = parseInt(cardClosingDay, 10) || 25;
+    const due = parseInt(cardDueDay, 10) || 5;
+
+    if (editingCardId) {
+      setCreditCards(prev => prev.map(c => c.id === editingCardId ? {
+        ...c,
+        name: cardName,
+        limit: numLimit,
+        closingDay: closing,
+        dueDay: due,
+        color: cardColor,
+        lastDigits: cardLastDigits
+      } : c));
+    } else {
+      const newCard: CreditCard = {
+        id: `card-${Date.now()}`,
+        name: cardName,
+        limit: numLimit,
+        closingDay: closing,
+        dueDay: due,
+        color: cardColor,
+        lastDigits: cardLastDigits || '1234'
+      };
+      setCreditCards(prev => [...prev, newCard]);
+    }
+
+    setIsCardModalOpen(false);
+    setEditingCardId(null);
+    setCardName('');
+    setCardLimit('');
+    setCardClosingDay('25');
+    setCardDueDay('5');
+    setCardLastDigits('');
+  };
+
+  const handleStartEditCard = (card: CreditCard) => {
+    setEditingCardId(card.id);
+    setCardName(card.name);
+    setCardLimit(card.limit.toString());
+    setCardClosingDay(card.closingDay.toString());
+    setCardDueDay(card.dueDay.toString());
+    setCardColor(card.color || 'from-purple-600 to-indigo-700');
+    setCardLastDigits(card.lastDigits || '');
+    setIsCardModalOpen(true);
+  };
+
+  const handleDeleteCard = (cardId: string) => {
+    if (confirm('Tem certeza que deseja excluir este cartão e todas as compras vinculadas a ele?')) {
+      setCreditCards(prev => prev.filter(c => c.id !== cardId));
+      setCardPurchases(prev => prev.filter(p => p.cardId !== cardId));
+    }
+  };
+
+  const handleStartEditCardPurchase = (purchase: CardPurchase) => {
+    setEditingCardPurchaseId(purchase.id);
+    setSelectedCardId(purchase.cardId);
+    setCardPurchaseDescription(purchase.description);
+    setCardPurchaseAmount(purchase.amount.toString());
+    setCardPurchaseDate(purchase.date);
+    setCardPurchaseInstallments(purchase.installmentsCount.toString());
+    setCardPurchaseCategory(purchase.category || 'Geral');
+    setIsThirdPartyPurchase(!!purchase.isThirdParty);
+    setThirdPartyName(purchase.thirdPartyName || '');
+    setIsCardPurchaseModalOpen(true);
+  };
+
+  const handleToggleThirdPartyPaid = (purchaseId: string) => {
+    setCardPurchases(prev => prev.map(p => {
+      if (p.id === purchaseId) {
+        const nextPaid = !p.isThirdPartyPaid;
+        return {
+          ...p,
+          isThirdPartyPaid: nextPaid,
+          thirdPartyPaidDate: nextPaid ? format(new Date(), 'yyyy-MM-dd') : undefined
+        };
+      }
+      return p;
+    }));
+  };
+
+  const handleSaveCardPurchase = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetCardId = selectedCardId || creditCards[0]?.id;
+    if (!targetCardId || !cardPurchaseDescription || !cardPurchaseAmount) return;
+
+    const numAmount = parseFloat(cardPurchaseAmount) || 0;
+    const numInstallments = parseInt(cardPurchaseInstallments, 10) || 1;
+
+    if (editingCardPurchaseId) {
+      setCardPurchases(prev => prev.map(p => p.id === editingCardPurchaseId ? {
+        ...p,
+        cardId: targetCardId,
+        description: cardPurchaseDescription,
+        amount: numAmount,
+        date: cardPurchaseDate,
+        installmentsCount: numInstallments,
+        category: cardPurchaseCategory,
+        isThirdParty: isThirdPartyPurchase,
+        thirdPartyName: isThirdPartyPurchase ? thirdPartyName.trim() : undefined,
+      } : p));
+    } else {
+      const newPurchase: CardPurchase = {
+        id: `cp-${Date.now()}`,
+        cardId: targetCardId,
+        description: cardPurchaseDescription,
+        amount: numAmount,
+        date: cardPurchaseDate,
+        installmentsCount: numInstallments,
+        category: cardPurchaseCategory,
+        isThirdParty: isThirdPartyPurchase,
+        thirdPartyName: isThirdPartyPurchase ? thirdPartyName.trim() : undefined,
+        isThirdPartyPaid: false
+      };
+      setCardPurchases(prev => [newPurchase, ...prev]);
+    }
+
+    setIsCardPurchaseModalOpen(false);
+    setEditingCardPurchaseId(null);
+    setCardPurchaseDescription('');
+    setCardPurchaseAmount('');
+    setCardPurchaseDate(format(new Date(), 'yyyy-MM-dd'));
+    setCardPurchaseInstallments('1');
+    setIsThirdPartyPurchase(false);
+    setThirdPartyName('');
+  };
+
+  const handleDeleteCardPurchase = (purchaseId: string) => {
+    if (confirm('Tem certeza que deseja excluir esta compra do cartão?')) {
+      setCardPurchases(prev => prev.filter(p => p.id !== purchaseId));
+    }
+  };
+
+  const handlePayInvoice = (card: CreditCard, month: string, totalAmount: number) => {
+    if (totalAmount <= 0) return;
+    if (confirm(`Confirmar o pagamento da fatura do ${card.name} (${month}) no valor de ${formatCurrency(totalAmount)}?`)) {
+      const payId = `pay-${Date.now()}`;
+      const payDate = format(new Date(), 'yyyy-MM-dd');
+
+      const newTransaction: Transaction = {
+        id: `tx-${Date.now()}`,
+        type: 'expense',
+        description: `Fatura ${card.name} (${month})`,
+        amount: totalAmount,
+        date: payDate,
+        category: 'Cartão de Crédito'
+      };
+
+      setTransactions(prev => [newTransaction, ...prev]);
+
+      const newPayment: CardInvoicePayment = {
+        id: payId,
+        cardId: card.id,
+        month: month,
+        paidAmount: totalAmount,
+        paidDate: payDate,
+        transactionId: newTransaction.id
+      };
+
+      setCardInvoicePayments(prev => [...prev, newPayment]);
+    }
+  };
 
   // Report state
   const [reportType, setReportType] = useState<'earning' | 'expense' | 'loan' | 'investment' | 'profit' | null>(null);
@@ -387,6 +798,8 @@ export default function App() {
   const [installmentsCount, setInstallmentsCount] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [referenceMonth, setReferenceMonth] = useState(format(new Date(), 'yyyy-MM'));
+  const [selectedTempTxId, setSelectedTempTxId] = useState<string | null>(null);
+  const [adjustmentDirection, setAdjustmentDirection] = useState<'Entrada' | 'Saída'>('Entrada');
 
   const formatCurrencyInput = (value: string | number) => {
     if (value === undefined || value === null || value === '') return '';
@@ -467,10 +880,17 @@ export default function App() {
       .reduce((acc, t) => acc + t.amount, 0);
 
     const investIn = todayTransactions
-      .filter(t => t.type === 'investment' && t.category === 'ResgateInvest')
+      .filter(t => t.type === 'investment' && isRedemptionTx(t))
       .reduce((acc, t) => acc + t.amount, 0);
     const investOut = todayTransactions
-      .filter(t => t.type === 'investment' && t.category === 'Investimento')
+      .filter(t => t.type === 'investment' && isInvestmentTx(t))
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const tempIn = todayTransactions
+      .filter(t => t.type === 'temp_movement' && (t.category === 'Entrada Temporária' || t.category === 'Entrada'))
+      .reduce((acc, t) => acc + t.amount, 0);
+    const tempOut = todayTransactions
+      .filter(t => t.type === 'temp_movement' && (t.category === 'Saída Temporária' || t.category === 'Saída'))
       .reduce((acc, t) => acc + t.amount, 0);
 
     const allTransactionsBeforeToday = transactions.filter(t => {
@@ -494,8 +914,12 @@ export default function App() {
           if (t.category === 'Saída') return acc - t.amount;
         }
         if (t.type === 'investment') {
-          if (t.category === 'ResgateInvest') return acc + t.amount;
-          if (t.category === 'Investimento') return acc - t.amount;
+          if (isRedemptionTx(t)) return acc + t.amount;
+          if (isInvestmentTx(t)) return acc - t.amount;
+        }
+        if (t.type === 'temp_movement') {
+          if (t.category === 'Entrada Temporária' || t.category === 'Entrada') return acc + t.amount;
+          if (t.category === 'Saída Temporária' || t.category === 'Saída') return acc - t.amount;
         }
         return acc;
       }, 0);
@@ -511,7 +935,7 @@ export default function App() {
 
     const saldoAnterior = cashBeforeToday + pendenciasEmprestBeforeToday;
     const lucroDoDia = earnings - expenses;
-    const dinheiroDisponivel = cashBeforeToday + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn - loansOut - coopOut - investOut;
+    const dinheiroDisponivel = cashBeforeToday + (earningsBase + loansProfitToday) - expenses + loansIn + coopIn + investIn + tempIn - loansOut - coopOut - investOut - tempOut;
 
     const allTransactionsUntilTarget = transactions.filter(t => {
       const tDate = parseISO(t.date);
@@ -533,7 +957,7 @@ export default function App() {
     return { 
       earnings, expenses, balance, loans, coop, 
       saldoDoDia, dinheiroDisponivel, pendenciasEmprest, lucroDoDia, saldoAnterior,
-      loansIn, loansOut, coopIn, coopOut, investIn, investOut,
+      loansIn, loansOut, coopIn, coopOut, investIn, investOut, tempIn, tempOut,
       todayTransactions
     };
   };
@@ -798,13 +1222,31 @@ export default function App() {
     setTransactions(prev => prev.filter(t => t.id !== id));
   };
 
+  const toggleTransactionReturned = (id: string) => {
+    setTransactions(prev => prev.map(t => t.id === id ? { ...t, isReturned: !t.isReturned } : t));
+  };
+
   const startEditTransaction = (t: Transaction) => {
     setEditingId(t.id);
     setModalType(t.type);
-    setDescription(t.description);
+    if (t.type === 'investment') {
+      const isInvest = isInvestmentTx(t);
+      setCategory(isInvest ? 'Investimento' : 'Resgate');
+      setSubCategory(t.subCategory || getInvestmentAsset(t));
+      let userNote = t.description || '';
+      if (userNote.includes(' - ')) {
+        userNote = userNote.split(' - ').slice(1).join(' - ');
+      } else if (userNote.includes(':')) {
+        userNote = '';
+      }
+      setDescription(userNote);
+    } else {
+      setDescription(t.description);
+      setCategory(t.category || '');
+      setSubCategory(t.subCategory || '');
+    }
     setAmount(t.amount.toString());
     setDate(t.date);
-    setCategory(t.category || '');
     setPersonName(t.personName || '');
     setInterestAmount(t.interestAmount?.toString() || '');
     setTotalToReceive(t.totalToReceive?.toString() || '');
@@ -818,8 +1260,24 @@ export default function App() {
     e.preventDefault();
     if (!modalType || !amount) return;
 
-    const transactionData = {
-      description: description || (
+    const isInvestment = modalType === 'investment';
+    const isInvestOp = isInvestment && (category === 'Investimento' || !category);
+
+    let formattedDescription = description;
+    if (isInvestment) {
+      const opLabel = isInvestOp ? 'Investimento' : 'Resgate';
+      const assetLabel = subCategory || 'Outros';
+      let userNote = description;
+      if (userNote.includes(' - ')) {
+        userNote = userNote.split(' - ').slice(1).join(' - ');
+      } else if (userNote.includes(':')) {
+        userNote = '';
+      }
+      formattedDescription = userNote ? `${opLabel}: ${assetLabel} - ${userNote}` : `${opLabel}: ${assetLabel}`;
+    }
+
+    const transactionData: Partial<Transaction> = {
+      description: formattedDescription || (
         modalType === 'loan' ? (
           category === 'Recebimento' ? 'Recebimento' : 
           category === 'Recebimento de Juros' ? 'Recebimento de Juros' : 
@@ -828,20 +1286,28 @@ export default function App() {
         modalType === 'earning' ? (category === 'Empréstimo' ? 'Lucro Empréstimo' : 'Ganho') : 
         modalType === 'expense' ? 'Despesa' : 
         modalType === 'cooperative' ? 'Cooperativa' : 
-        modalType === 'investment' ? (subCategory || category) : 
+        modalType === 'temp_movement' ? 'Movimentação Temporária' :
         category
       ) || 'Sem descrição',
       amount: parseFloat(amount),
       date,
-      category: modalType === 'investment' ? (category === 'Investimento' ? 'Investimento' : 'ResgateInvest') : category || undefined,
+      category: isInvestment ? (isInvestOp ? 'Investimento' : 'ResgateInvest') : category || undefined,
+      subCategory: isInvestment ? (subCategory || 'Outros') : subCategory || undefined,
       personName: (modalType === 'loan' || (modalType === 'earning' && category === 'Empréstimo')) ? personName : undefined,
       interestAmount: modalType === 'loan' ? parseFloat(interestAmount) || 0 : undefined,
       totalToReceive: modalType === 'loan' ? parseFloat(totalToReceive) || 0 : undefined,
       isInstallment: modalType === 'loan' && category === 'Emprestado' ? isInstallment : undefined,
       installmentsCount: modalType === 'loan' && category === 'Emprestado' && isInstallment ? parseInt(installmentsCount) || 0 : undefined,
       dueDate: modalType === 'loan' && category === 'Emprestado' ? dueDate : undefined,
-      referenceMonth: modalType === 'cooperative' ? referenceMonth : undefined,
+      referenceMonth: (modalType === 'cooperative' || modalType === 'temp_movement') ? referenceMonth : undefined,
     };
+
+    if ((modalType === 'temp_movement' || modalType === 'cooperative') && category === 'Ajuste de Caixa') {
+      transactionData.category = adjustmentDirection === 'Saída' ? 'Saída Temporária' : 'Entrada Temporária';
+      if (!description) {
+        transactionData.description = `Ajuste de Caixa (${adjustmentDirection})`;
+      }
+    }
 
     if (editingId) {
       setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...transactionData } : t));
@@ -850,18 +1316,19 @@ export default function App() {
         id: crypto.randomUUID(),
         type: modalType,
         ...transactionData
-      };
+      } as Transaction;
 
       if (modalType === 'loan' && category === 'Recebimento' && personName) {
         const personPayments = transactions.filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName === personName);
         newTransaction.installmentNumber = personPayments.length + 1;
       }
 
-      if (modalType === 'investment' && subCategory) {
-        newTransaction.description = `${category}: ${subCategory}${description ? ' - ' + description : ''}`;
-      }
-
       setTransactions([newTransaction, ...transactions]);
+    }
+
+    if (selectedTempTxId) {
+      setTransactions(prev => prev.map(t => t.id === selectedTempTxId ? { ...t, isReturned: true } : t));
+      setSelectedTempTxId(null);
     }
 
     if (selectedDebtId) {
@@ -876,6 +1343,11 @@ export default function App() {
     setModalType(type);
     if (type === 'loan') {
       setCategory('Emprestado');
+    } else if (type === 'temp_movement') {
+      setCategory('Entrada Temporária');
+    } else if (type === 'investment') {
+      setCategory('Investimento');
+      setSubCategory('Caixinha');
     }
     setIsModalOpen(true);
   };
@@ -894,6 +1366,8 @@ export default function App() {
     setIsInstallment(false);
     setInstallmentsCount('');
     setDueDate('');
+    setSelectedTempTxId(null);
+    setAdjustmentDirection('Entrada');
     setReferenceMonth(format(new Date(), 'yyyy-MM'));
     setDate(format(new Date(), 'yyyy-MM-dd'));
   };
@@ -912,6 +1386,7 @@ export default function App() {
       case 'loan': return <HandCoins className="text-amber-500" />;
       case 'cooperative': return <Users className="text-indigo-500" />;
       case 'investment': return <ArrowUpRight className="text-blue-500" />;
+      case 'temp_movement': return <Clock className="text-purple-500" />;
     }
   };
 
@@ -1016,8 +1491,8 @@ export default function App() {
                     activeView === 'coop' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
                   )}
                 >
-                  <CreditCard className="w-5 h-5" />
-                  Prestação Cooperativa
+                  <Clock className="w-5 h-5" />
+                  Movimentação Temporária
                 </button>
                 <button 
                   onClick={() => { setActiveView('investments'); setIsSidebarOpen(false); setSelectedPerson(null); }}
@@ -1028,6 +1503,16 @@ export default function App() {
                 >
                   <TrendingUp className="w-5 h-5" />
                   Investimentos
+                </button>
+                <button 
+                  onClick={() => { setActiveView('cards'); setIsSidebarOpen(false); setSelectedPerson(null); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    activeView === 'cards' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  <CreditCardIcon className="w-5 h-5" />
+                  Cartões & Faturas
                 </button>
                 <button 
                   onClick={() => { setActiveView('calculator'); setIsSidebarOpen(false); setSelectedPerson(null); }}
@@ -1079,6 +1564,131 @@ export default function App() {
           </div>
           
           <div className="flex items-center gap-3">
+            {/* Debt Notifications Bell */}
+            <div className="relative">
+              <button
+                onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
+                className="relative p-2 bg-slate-100 hover:bg-slate-200 active:scale-95 rounded-xl transition-all text-slate-600"
+                title="Notificações de Dívidas"
+              >
+                <Bell className="w-5 h-5" />
+                {debtNotifications.totalAlerts > 0 && (
+                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-rose-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center animate-pulse shadow-md">
+                    {debtNotifications.totalAlerts}
+                  </span>
+                )}
+              </button>
+
+              <AnimatePresence>
+                {isNotificationsOpen && (
+                  <>
+                    <div 
+                      className="fixed inset-0 z-20" 
+                      onClick={() => setIsNotificationsOpen(false)} 
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                      className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-100 p-4 z-30 space-y-3"
+                    >
+                      <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <BellRing className="w-4 h-4 text-indigo-600" />
+                          <h3 className="font-bold text-sm text-slate-800">Notificações de Contas</h3>
+                        </div>
+                        <button 
+                          onClick={() => setIsNotificationsOpen(false)}
+                          className="p-1 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {debtNotifications.totalAlerts === 0 ? (
+                        <div className="py-6 text-center text-slate-500 text-sm flex flex-col items-center gap-2">
+                          <CheckCircle2 className="w-8 h-8 text-emerald-500" />
+                          <p>Nenhuma conta atrasada ou vencendo nos próximos 7 dias!</p>
+                        </div>
+                      ) : (
+                        <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                          {debtNotifications.overdue.map(debt => (
+                            <div key={debt.id} className="p-3 bg-rose-50 border border-rose-100 rounded-xl flex items-center justify-between text-xs">
+                              <div>
+                                <span className="font-bold text-rose-800 block">{debt.description}</span>
+                                <span className="text-rose-600 font-semibold">{formatCurrency(debt.amount)} • Venceu em {format(parseISO(debt.dueDate), 'dd/MM/yyyy')}</span>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setSelectedDebtId(debt.id);
+                                  setActiveView('debts');
+                                  setIsNotificationsOpen(false);
+                                }}
+                                className="px-2.5 py-1 bg-rose-600 text-white font-semibold rounded-lg hover:bg-rose-700 transition-colors"
+                              >
+                                Ver
+                              </button>
+                            </div>
+                          ))}
+
+                          {debtNotifications.dueToday.map(debt => (
+                            <div key={debt.id} className="p-3 bg-amber-50 border border-amber-100 rounded-xl flex items-center justify-between text-xs">
+                              <div>
+                                <span className="font-bold text-amber-800 block">{debt.description}</span>
+                                <span className="text-amber-600 font-semibold">{formatCurrency(debt.amount)} • Vence HOJE</span>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setSelectedDebtId(debt.id);
+                                  setActiveView('debts');
+                                  setIsNotificationsOpen(false);
+                                }}
+                                className="px-2.5 py-1 bg-amber-600 text-white font-semibold rounded-lg hover:bg-amber-700 transition-colors"
+                              >
+                                Ver
+                              </button>
+                            </div>
+                          ))}
+
+                          {debtNotifications.dueSoon.map(debt => (
+                            <div key={debt.id} className="p-3 bg-blue-50 border border-blue-100 rounded-xl flex items-center justify-between text-xs">
+                              <div>
+                                <span className="font-bold text-blue-800 block">{debt.description}</span>
+                                <span className="text-blue-600 font-semibold">{formatCurrency(debt.amount)} • Vence em {format(parseISO(debt.dueDate), 'dd/MM/yyyy')}</span>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setSelectedDebtId(debt.id);
+                                  setActiveView('debts');
+                                  setIsNotificationsOpen(false);
+                                }}
+                                className="px-2.5 py-1 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors"
+                              >
+                                Ver
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t border-slate-100 text-center">
+                        <button
+                          onClick={() => {
+                            setActiveView('debts');
+                            setIsNotificationsOpen(false);
+                          }}
+                          className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center justify-center gap-1 w-full py-1"
+                        >
+                          <span>Gerenciar Todas as Dívidas</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+            </div>
+
             <button
               onClick={() => { setIsBackupModalOpen(true); setBackupMessage(null); setPendingBackupData(null); }}
               className="flex items-center gap-2 px-3.5 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 active:scale-95 rounded-xl text-xs font-bold transition-all border border-indigo-100 shadow-sm"
@@ -1179,11 +1789,11 @@ export default function App() {
               </button>
 
               <button 
-                onClick={() => openModal('cooperative')}
-                className="flex flex-col items-center justify-center gap-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 p-6 rounded-2xl transition-all border border-indigo-100 group"
+                onClick={() => openModal('temp_movement')}
+                className="flex flex-col items-center justify-center gap-3 bg-purple-50 hover:bg-purple-100 text-purple-700 p-6 rounded-2xl transition-all border border-purple-100 group"
               >
-                <Users className="w-8 h-8 group-hover:scale-110 transition-transform" />
-                <span className="font-semibold text-sm">Cooperativa</span>
+                <Clock className="w-8 h-8 group-hover:scale-110 transition-transform" />
+                <span className="font-semibold text-sm">Movimentação temporária</span>
               </button>
 
               <button 
@@ -1192,6 +1802,21 @@ export default function App() {
               >
                 <ArrowUpRight className="w-8 h-8 group-hover:scale-110 transition-transform" />
                 <span className="font-semibold text-sm">Investimento</span>
+              </button>
+
+              <button 
+                onClick={() => {
+                  if (creditCards.length === 0) {
+                    setIsCardModalOpen(true);
+                  } else {
+                    if (!selectedCardId) setSelectedCardId(creditCards[0].id);
+                    setIsCardPurchaseModalOpen(true);
+                  }
+                }}
+                className="flex flex-col items-center justify-center gap-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 p-6 rounded-2xl transition-all border border-indigo-100 group"
+              >
+                <CreditCardIcon className="w-8 h-8 group-hover:scale-110 transition-transform text-indigo-600" />
+                <span className="font-semibold text-sm">Compras Cartão</span>
               </button>
 
               {/* Saldo Diário Button - Spans 2 columns on small screens and up */}
@@ -1589,16 +2214,16 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Cooperativa Entrada */}
+                  {/* Entrada Temporária */}
                   <div className="p-4 space-y-2">
                     <div className="flex justify-between items-center">
-                      <span className="text-sm text-slate-600 font-medium">Cooperativa Entrada</span>
-                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.coopIn)}</span>
+                      <span className="text-sm text-slate-600 font-medium">Entrada Temporária</span>
+                      <span className="font-bold text-emerald-600">+{formatCurrency(dailyStats.tempIn)}</span>
                     </div>
                     <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
-                      {dailyStats.todayTransactions.filter(t => t.type === 'cooperative' && t.category === 'Entrada').map(t => (
+                      {dailyStats.todayTransactions.filter(t => (t.type === 'temp_movement' || t.type === 'cooperative') && (t.category === 'Entrada Temporária' || t.category === 'Entrada')).map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description || 'Entrada Temporária'}</span>
                           <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
@@ -1662,16 +2287,16 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Cooperativa Saída */}
+                  {/* Saída Temporária */}
                   <div className="p-4 space-y-2">
                     <div className="flex justify-between items-center">
-                      <span className="text-sm text-slate-600 font-medium">Cooperativa Saída</span>
-                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.coopOut)}</span>
+                      <span className="text-sm text-slate-600 font-medium">Saída Temporária</span>
+                      <span className="font-bold text-rose-600">-{formatCurrency(dailyStats.tempOut)}</span>
                     </div>
                     <div className="pl-4 space-y-1 border-l-2 border-rose-100">
-                      {dailyStats.todayTransactions.filter(t => t.type === 'cooperative' && t.category === 'Saída').map(t => (
+                      {dailyStats.todayTransactions.filter(t => (t.type === 'temp_movement' || t.type === 'cooperative') && (t.category === 'Saída Temporária' || t.category === 'Saída')).map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description || 'Saída Temporária'}</span>
                           <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
@@ -1811,7 +2436,7 @@ export default function App() {
                         {/* Installment Summary */}
                         <div className="space-y-4">
                           <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                            <CreditCard className="w-4 h-4" />
+                            <CreditCardIcon className="w-4 h-4" />
                             Resumo de Parcelas
                           </h3>
                           <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-6">
@@ -2865,8 +3490,11 @@ export default function App() {
           >
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
-                <h2 className="text-2xl font-bold text-slate-800">Prestação Cooperativa</h2>
-                <p className="text-slate-500 text-sm">Controle de entradas e saídas da cooperativa</p>
+                <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+                  <Clock className="w-6 h-6 text-purple-600" />
+                  Movimentação Temporária
+                </h2>
+                <p className="text-slate-500 text-sm">Demonstrativo de valores retirados ou adicionados ao caixa temporariamente</p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm">
@@ -2885,128 +3513,215 @@ export default function App() {
                   <PlusCircle className="w-4 h-4" />
                   Saldo Anterior
                 </button>
-                <button 
-                  onClick={() => setIsCoopHistoryModalOpen(true)}
-                  className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl text-sm font-bold hover:bg-slate-200 transition-colors flex items-center gap-2"
-                >
-                  <History className="w-4 h-4" />
-                  Prestações Anteriores
-                </button>
               </div>
             </div>
 
             {(() => {
-              const coopTransactions = transactions.filter(t => 
-                t.type === 'cooperative' && 
+              const tempTransactions = transactions.filter(t => 
+                (t.type === 'temp_movement' || t.type === 'cooperative') && 
                 (t.referenceMonth || format(parseISO(t.date), 'yyyy-MM')) === coopMonthFilter
               );
 
-              const totalEntries = coopTransactions
-                .filter(t => t.category === 'Entrada')
+              const totalEntries = tempTransactions
+                .filter(t => t.category === 'Entrada Temporária' || t.category === 'Entrada')
                 .reduce((acc, t) => acc + t.amount, 0);
               
-              const totalExits = coopTransactions
-                .filter(t => t.category === 'Saída')
+              const totalExits = tempTransactions
+                .filter(t => t.category === 'Saída Temporária' || t.category === 'Saída')
                 .reduce((acc, t) => acc + t.amount, 0);
 
               const currentBalance = coopInitialBalance + totalEntries - totalExits;
 
+              const returnedEntries = tempTransactions
+                .filter(t => (t.category === 'Entrada Temporária' || t.category === 'Entrada') && t.isReturned)
+                .reduce((acc, t) => acc + t.amount, 0);
+
+              const returnedExits = tempTransactions
+                .filter(t => (t.category === 'Saída Temporária' || t.category === 'Saída') && t.isReturned)
+                .reduce((acc, t) => acc + t.amount, 0);
+
+              const pendingExits = totalExits - returnedExits;
+
               return (
                 <div className="space-y-8">
+                  {/* Summary Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Saldo Anterior</p>
-                      <p className="text-2xl font-black text-slate-600">{formatCurrency(coopInitialBalance)}</p>
-                    </div>
-                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Entradas</p>
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Entradas Temporárias (+)</p>
                       <p className="text-2xl font-black text-emerald-600">{formatCurrency(totalEntries)}</p>
                     </div>
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Saídas</p>
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Saídas Temporárias (-)</p>
                       <p className="text-2xl font-black text-rose-600">{formatCurrency(totalExits)}</p>
                     </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Saldo Líquido no Mês</p>
+                      <p className={cn("text-2xl font-black", totalEntries - totalExits >= 0 ? "text-indigo-600" : "text-rose-600")}>
+                        {formatCurrency(totalEntries - totalExits)}
+                      </p>
+                    </div>
                     <div className="bg-slate-900 p-6 rounded-3xl text-white shadow-xl">
-                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Saldo Atual</p>
+                      <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest mb-1">Saldo Acumulado</p>
                       <p className="text-2xl font-black">{formatCurrency(currentBalance)}</p>
                     </div>
                   </div>
 
+                  {/* Return / Settlement Summary Card */}
+                  <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 border border-purple-100 rounded-3xl p-6 shadow-sm">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <span className="text-xs font-bold text-purple-600 uppercase tracking-wider flex items-center gap-1.5">
+                          <RefreshCw className="w-4 h-4 text-purple-600" />
+                          Situação de Devolução ao Caixa
+                        </span>
+                        <h3 className="text-lg font-bold text-slate-800">
+                          {totalExits === totalEntries 
+                            ? "Fluxo equilibrado neste mês (Entradas = Saídas)"
+                            : totalExits > totalEntries 
+                            ? `Saídas superam Entradas em ${formatCurrency(totalExits - totalEntries)}`
+                            : `Entradas superam Saídas em ${formatCurrency(totalEntries - totalExits)}`
+                          }
+                        </h3>
+                        <p className="text-xs text-slate-600">
+                          {pendingExits > 0 ? (
+                            <span className="text-rose-700 font-semibold">
+                              * Há {formatCurrency(pendingExits)} em saídas temporárias aguardando devolução ao caixa.
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700 font-semibold">
+                              ✓ Todas as saídas temporárias deste mês foram devolvidas/marcadas como concluídas.
+                            </span>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-4 bg-white/80 backdrop-blur-sm p-4 rounded-2xl border border-purple-100/50">
+                        <div className="text-center px-2">
+                          <p className="text-[10px] text-slate-400 font-bold uppercase">Saídas Devolvidas</p>
+                          <p className="text-base font-black text-emerald-600">{formatCurrency(returnedExits)}</p>
+                        </div>
+                        <div className="h-8 w-px bg-slate-200" />
+                        <div className="text-center px-2">
+                          <p className="text-[10px] text-slate-400 font-bold uppercase">Aguardando Devolução</p>
+                          <p className="text-base font-black text-amber-600">{formatCurrency(pendingExits)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Transactions List */}
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Movimentações do Mês</h3>
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Lançamentos Temporários do Mês</h3>
                       <button 
                         onClick={() => {
-                          setModalType('cooperative');
-                          setCategory('Entrada');
+                          setModalType('temp_movement');
+                          setCategory('Entrada Temporária');
                           setDate(format(new Date(), 'yyyy-MM-dd'));
                           setReferenceMonth(coopMonthFilter);
                           setAmount('');
                           setDescription('');
                           setIsModalOpen(true);
                         }}
-                        className="text-xs font-bold text-indigo-600 flex items-center gap-1 hover:underline"
+                        className="text-xs font-bold text-purple-600 flex items-center gap-1 hover:underline"
                       >
                         <PlusCircle className="w-3 h-3" />
                         Nova Movimentação
                       </button>
                     </div>
 
-                    {coopTransactions.length === 0 ? (
+                    {tempTransactions.length === 0 ? (
                       <div className="bg-white p-12 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400">
-                        Nenhuma movimentação registrada para este mês de referência.
+                        Nenhuma movimentação temporária registrada para este mês.
                       </div>
                     ) : (
                       <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50">
-                        {coopTransactions
+                        {tempTransactions
                           .sort((a, b) => b.date.localeCompare(a.date))
-                          .map(t => (
-                            <div key={t.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
-                              <div className="flex items-center gap-4">
-                                <div className={cn(
-                                  "w-10 h-10 rounded-xl flex items-center justify-center",
-                                  t.category === 'Entrada' ? "bg-emerald-50 text-emerald-500" : "bg-rose-50 text-rose-500"
-                                )}>
-                                  {t.category === 'Entrada' ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                          .map(t => {
+                            const isEntry = t.category === 'Entrada Temporária' || t.category === 'Entrada';
+                            return (
+                              <div key={t.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50 transition-colors">
+                                <div className="flex items-center gap-4">
+                                  <div className={cn(
+                                    "w-10 h-10 rounded-xl flex items-center justify-center shrink-0",
+                                    isEntry ? "bg-emerald-50 text-emerald-500" : "bg-rose-50 text-rose-500"
+                                  )}>
+                                    {isEntry ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                                  </div>
+                                  <div>
+                                    <div className="flex items-center gap-2">
+                                      <p className="font-bold text-slate-800">{t.description || (isEntry ? 'Entrada Temporária' : 'Saída Temporária')}</p>
+                                      <span className={cn(
+                                        "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                        isEntry ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                                      )}>
+                                        {isEntry ? 'Entrada (+)' : 'Saída (-)'}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                  </div>
                                 </div>
-                                <div>
-                                  <p className="font-bold text-slate-800">{t.description || t.category}</p>
-                                  <p className="text-xs text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+
+                                <div className="flex items-center justify-between sm:justify-end gap-3">
+                                  <span className={cn(
+                                    "font-black text-base",
+                                    isEntry ? "text-emerald-600" : "text-rose-600"
+                                  )}>
+                                    {isEntry ? '+' : '-'} {formatCurrency(t.amount)}
+                                  </span>
+
+                                  {/* Return status badge button */}
+                                  <button
+                                    onClick={() => toggleTransactionReturned(t.id)}
+                                    className={cn(
+                                      "px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all",
+                                      t.isReturned
+                                        ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200"
+                                        : "bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200"
+                                    )}
+                                    title="Clique para alternar o status de devolução/retorno ao caixa"
+                                  >
+                                    {t.isReturned ? (
+                                      <>
+                                        <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                                        <span>{isEntry ? 'Devolvido ao Dono' : 'Devolvido ao Caixa'}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Clock className="w-3.5 h-3.5 text-amber-600" />
+                                        <span>{isEntry ? 'No Caixa' : 'Aguardando Devolução'}</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <div className="flex items-center gap-1">
+                                    <button 
+                                      onClick={() => {
+                                        setEditingId(t.id);
+                                        setModalType(t.type === 'cooperative' ? 'cooperative' : 'temp_movement');
+                                        setCategory(t.category || 'Entrada Temporária');
+                                        setAmount(t.amount.toString());
+                                        setDescription(t.description || '');
+                                        setDate(t.date);
+                                        setReferenceMonth(t.referenceMonth || format(parseISO(t.date), 'yyyy-MM'));
+                                        setIsModalOpen(true);
+                                      }}
+                                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button 
+                                      onClick={() => deleteTransaction(t.id)}
+                                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-3">
-                                <span className={cn(
-                                  "font-black",
-                                  t.category === 'Entrada' ? "text-emerald-600" : "text-rose-600"
-                                )}>
-                                  {t.category === 'Entrada' ? '+' : '-'} {formatCurrency(t.amount)}
-                                </span>
-                                <div className="flex items-center gap-1">
-                                  <button 
-                                    onClick={() => {
-                                      setEditingId(t.id);
-                                      setModalType('cooperative');
-                                      setCategory(t.category || 'Entrada');
-                                      setAmount(t.amount.toString());
-                                      setDescription(t.description || '');
-                                      setDate(t.date);
-                                      setReferenceMonth(t.referenceMonth || format(parseISO(t.date), 'yyyy-MM'));
-                                      setIsModalOpen(true);
-                                    }}
-                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button 
-                                    onClick={() => deleteTransaction(t.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                       </div>
                     )}
                   </div>
@@ -3065,24 +3780,24 @@ export default function App() {
               });
 
               const summaryByCategory = investmentTransactions.reduce((acc, t) => {
-                const category = t.category || 'Outros';
-                if (!acc[category]) {
-                  acc[category] = { invested: 0, redeemed: 0 };
+                const asset = getInvestmentAsset(t);
+                if (!acc[asset]) {
+                  acc[asset] = { invested: 0, redeemed: 0 };
                 }
-                if (t.description === 'Investimento') {
-                  acc[category].invested += t.amount;
-                } else if (t.description === 'Resgate') {
-                  acc[category].redeemed += t.amount;
+                if (isInvestmentTx(t)) {
+                  acc[asset].invested += t.amount;
+                } else if (isRedemptionTx(t)) {
+                  acc[asset].redeemed += t.amount;
                 }
                 return acc;
               }, {} as Record<string, { invested: number, redeemed: number }>);
 
               const totalInvested = investmentTransactions
-                .filter(t => t.description === 'Investimento')
+                .filter(isInvestmentTx)
                 .reduce((acc, t) => acc + t.amount, 0);
               
               const totalRedeemed = investmentTransactions
-                .filter(t => t.description === 'Resgate')
+                .filter(isRedemptionTx)
                 .reduce((acc, t) => acc + t.amount, 0);
 
               const netBalance = totalInvested - totalRedeemed;
@@ -3096,8 +3811,8 @@ export default function App() {
                 });
                 return {
                   name: format(new Date(2024, i, 1), 'MMM', { locale: ptBR }),
-                  investido: monthTransactions.filter(t => t.description === 'Investimento').reduce((acc, t) => acc + t.amount, 0),
-                  resgatado: monthTransactions.filter(t => t.description === 'Resgate').reduce((acc, t) => acc + t.amount, 0),
+                  investido: monthTransactions.filter(isInvestmentTx).reduce((acc, t) => acc + t.amount, 0),
+                  resgatado: monthTransactions.filter(isRedemptionTx).reduce((acc, t) => acc + t.amount, 0),
                 };
               });
 
@@ -3169,17 +3884,10 @@ export default function App() {
                     <div className="flex items-center justify-between">
                       <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Movimentações Detalhadas</h3>
                       <button 
-                        onClick={() => {
-                          setModalType('investment');
-                          setCategory('');
-                          setDate(format(new Date(), 'yyyy-MM-dd'));
-                          setAmount('');
-                          setDescription('Investimento');
-                          setIsModalOpen(true);
-                        }}
+                        onClick={() => openModal('investment')}
                         className="text-xs font-bold text-blue-600 flex items-center gap-1 hover:underline"
                       >
-                        <PlusCircle className="w-3 h-3" />
+                        <PlusCircle className="w-3.5 h-3.5" />
                         Novo Investimento/Resgate
                       </button>
                     </div>
@@ -3192,58 +3900,400 @@ export default function App() {
                       <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden divide-y divide-slate-50">
                         {investmentTransactions
                           .sort((a, b) => b.date.localeCompare(a.date))
-                          .map(t => (
-                            <div key={t.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
-                              <div className="flex items-center gap-4">
-                                <div className={cn(
-                                  "w-10 h-10 rounded-xl flex items-center justify-center",
-                                  t.description === 'Investimento' ? "bg-blue-50 text-blue-500" : "bg-rose-50 text-rose-500"
-                                )}>
-                                  {t.description === 'Investimento' ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                          .map(t => {
+                            const isInvest = isInvestmentTx(t);
+                            const asset = getInvestmentAsset(t);
+                            return (
+                              <div key={t.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                                <div className="flex items-center gap-4">
+                                  <div className={cn(
+                                    "w-10 h-10 rounded-xl flex items-center justify-center",
+                                    isInvest ? "bg-blue-50 text-blue-500" : "bg-rose-50 text-rose-500"
+                                  )}>
+                                    {isInvest ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
+                                  </div>
+                                  <div>
+                                    <p className="font-bold text-slate-800">{asset} ({isInvest ? 'Investimento' : 'Resgate'})</p>
+                                    <p className="text-xs text-slate-400">
+                                      {format(parseISO(t.date), "dd/MM/yyyy")}{t.description ? ` • ${t.description}` : ''}
+                                    </p>
+                                  </div>
                                 </div>
-                                <div>
-                                  <p className="font-bold text-slate-800">{t.category} - {t.description}</p>
-                                  <p className="text-xs text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-3">
-                                <span className={cn(
-                                  "font-black",
-                                  t.description === 'Investimento' ? "text-blue-600" : "text-rose-600"
-                                )}>
-                                  {t.description === 'Investimento' ? '+' : '-'} {formatCurrency(t.amount)}
-                                </span>
-                                <div className="flex items-center gap-1">
-                                  <button 
-                                    onClick={() => {
-                                      setEditingId(t.id);
-                                      setModalType('investment');
-                                      setCategory(t.category || '');
-                                      setAmount(t.amount.toString());
-                                      setDescription(t.description || 'Investimento');
-                                      setDate(t.date);
-                                      setIsModalOpen(true);
-                                    }}
-                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button 
-                                    onClick={() => deleteTransaction(t.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                <div className="flex items-center gap-3">
+                                  <span className={cn(
+                                    "font-black",
+                                    isInvest ? "text-blue-600" : "text-rose-600"
+                                  )}>
+                                    {isInvest ? '+' : '-'} {formatCurrency(t.amount)}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <button 
+                                      onClick={() => startEditTransaction(t)}
+                                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button 
+                                      onClick={() => deleteTransaction(t.id)}
+                                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                       </div>
                     )}
                   </div>
                 </div>
               );
             })()}
+          </motion.section>
+        ) : activeView === 'cards' ? (
+          <motion.section 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6 pb-20"
+          >
+            {/* Header */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Cartões de Crédito & Faturas</h2>
+                <p className="text-slate-500 text-sm">Acompanhe limites, faturas e parcelamentos em tempo real</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => {
+                    setEditingCardId(null);
+                    setCardName('');
+                    setCardLimit('');
+                    setCardClosingDay('25');
+                    setCardDueDay('5');
+                    setCardLastDigits('');
+                    setIsCardModalOpen(true);
+                  }}
+                  className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-sm rounded-xl transition-all shadow-sm flex items-center gap-2"
+                >
+                  <PlusCircle className="w-4 h-4 text-indigo-600" />
+                  <span>Novo Cartão</span>
+                </button>
+                <button
+                  onClick={() => {
+                    if (creditCards.length === 0) {
+                      setIsCardModalOpen(true);
+                    } else {
+                      setEditingCardPurchaseId(null);
+                      if (!selectedCardId) setSelectedCardId(creditCards[0].id);
+                      setCardPurchaseDescription('');
+                      setCardPurchaseAmount('');
+                      setCardPurchaseDate(format(new Date(), 'yyyy-MM-dd'));
+                      setCardPurchaseInstallments('1');
+                      setIsThirdPartyPurchase(false);
+                      setThirdPartyName('');
+                      setIsCardPurchaseModalOpen(true);
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm rounded-xl transition-all shadow-md shadow-indigo-100 flex items-center gap-2"
+                >
+                  <ShoppingBag className="w-4 h-4" />
+                  <span>Nova Compra</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Credit Cards Grid */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest">Meus Cartões ({creditCards.length})</h3>
+              {creditCards.length === 0 ? (
+                <div className="bg-white p-8 rounded-3xl border border-dashed border-slate-200 text-center text-slate-400 space-y-3">
+                  <CreditCardIcon className="w-10 h-10 mx-auto text-slate-300" />
+                  <p>Você ainda não possui cartões cadastrados.</p>
+                  <button
+                    onClick={() => setIsCardModalOpen(true)}
+                    className="px-4 py-2 bg-indigo-50 text-indigo-600 font-bold text-xs rounded-xl hover:bg-indigo-100 transition-colors"
+                  >
+                    Cadastrar Primeiro Cartão
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {creditCards.map(card => {
+                    const cardSummary = getCardInvoiceSummary(card, cardInvoiceMonthFilter);
+                    const isSelected = selectedCardIdForFilter === card.id;
+
+                    return (
+                      <div
+                        key={card.id}
+                        className={cn(
+                          "relative rounded-3xl p-6 text-white shadow-xl transition-all cursor-pointer overflow-hidden bg-gradient-to-br border",
+                          card.color || 'from-purple-600 to-indigo-700',
+                          isSelected ? "ring-4 ring-indigo-500 scale-[1.02]" : "hover:scale-[1.01]"
+                        )}
+                        onClick={() => setSelectedCardIdForFilter(isSelected ? 'all' : card.id)}
+                      >
+                        <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-10 -mt-10 blur-xl pointer-events-none" />
+                        
+                        <div className="flex justify-between items-start mb-6">
+                          <div>
+                            <span className="text-[10px] font-bold text-white/70 uppercase tracking-widest block">Cartão de Crédito</span>
+                            <h4 className="text-xl font-black">{card.name}</h4>
+                          </div>
+                          <div className="flex items-center gap-1 bg-black/20 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-bold">
+                            <span>•••• {card.lastDigits || '4321'}</span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div>
+                            <div className="flex justify-between text-xs text-white/80 mb-1">
+                              <span>Fatura {cardInvoiceMonthFilter}:</span>
+                              <span className="font-bold">{formatCurrency(cardSummary.totalAmount)}</span>
+                            </div>
+                            <div className="flex justify-between text-xs text-white/80">
+                              <span>Limite Total:</span>
+                              <span className="font-bold">{formatCurrency(card.limit)}</span>
+                            </div>
+                          </div>
+
+                          <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-white/90 font-medium">
+                            <span>Fecha dia {card.closingDay}</span>
+                            <span>Vence dia {card.dueDay}</span>
+                          </div>
+                        </div>
+
+                        <div className="absolute top-4 right-4 flex items-center gap-1 opacity-0 hover:opacity-100 transition-opacity bg-black/40 backdrop-blur-md rounded-xl p-1">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleStartEditCard(card);
+                            }}
+                            className="p-1 hover:bg-white/20 rounded-lg text-white"
+                            title="Editar Cartão"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteCard(card.id);
+                            }}
+                            className="p-1 hover:bg-rose-500/50 rounded-lg text-white"
+                            title="Excluir Cartão"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Invoices Organization Section */}
+            <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-2xl">
+                    <CalendarDays className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-base">Organização de Faturas</h3>
+                    <p className="text-xs text-slate-400">Selecione o mês para visualizar o detalhamento das parcelas</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <input
+                    type="month"
+                    value={cardInvoiceMonthFilter}
+                    onChange={(e) => setCardInvoiceMonthFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+
+                  <select
+                    value={selectedCardIdForFilter}
+                    onChange={(e) => setSelectedCardIdForFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="all">Todos os Cartões</option>
+                    {creditCards.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {(() => {
+                const targetCards = selectedCardIdForFilter === 'all'
+                  ? creditCards
+                  : creditCards.filter(c => c.id === selectedCardIdForFilter);
+
+                if (targetCards.length === 0) {
+                  return (
+                    <div className="py-8 text-center text-slate-400 text-sm">
+                      Nenhum cartão selecionado.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-6">
+                    {targetCards.map(card => {
+                      const summary = getCardInvoiceSummary(card, cardInvoiceMonthFilter);
+
+                      return (
+                        <div key={card.id} className="bg-slate-50/50 rounded-2xl p-5 border border-slate-100 space-y-4">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200/60">
+                            <div className="flex items-center gap-3">
+                              <div className={cn("w-3 h-3 rounded-full bg-gradient-to-br", card.color)} />
+                              <div>
+                                <h4 className="font-bold text-slate-800 text-base">{card.name}</h4>
+                                <span className="text-xs text-slate-400">Fatura de {summary.targetMonth} • Vencimento: dia {card.dueDay}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-3">
+                              <span className={cn(
+                                "text-xs font-bold px-3 py-1 rounded-full",
+                                summary.isPaid ? "bg-emerald-100 text-emerald-800 border border-emerald-200" : "bg-amber-100 text-amber-800 border border-amber-200"
+                              )}>
+                                {summary.isPaid ? `Paga em ${summary.paidDate ? format(parseISO(summary.paidDate), 'dd/MM/yyyy') : ''}` : 'Aguardando Pagamento'}
+                              </span>
+
+                              {!summary.isPaid && summary.totalAmount > 0 && (
+                                <button
+                                  onClick={() => handlePayInvoice(card, summary.targetMonth, summary.totalAmount)}
+                                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-sm"
+                                >
+                                  Pagar Fatura ({formatCurrency(summary.totalAmount)})
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {summary.items.length === 0 ? (
+                            <p className="text-xs text-slate-400 italic py-2">
+                              Nenhuma compra ou parcela lançada para esta fatura.
+                            </p>
+                          ) : (
+                            <div className="bg-white rounded-xl border border-slate-100 divide-y divide-slate-100 overflow-hidden">
+                              {summary.items.map(item => (
+                                <div key={`${item.purchaseId}-${item.installmentNumber}`} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition-colors text-xs">
+                                  <div className="flex items-center gap-3">
+                                    <div className={cn(
+                                      "p-2 rounded-lg",
+                                      item.isThirdParty ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-500"
+                                    )}>
+                                      {item.isThirdParty ? <Users className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />}
+                                    </div>
+                                    <div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-bold text-slate-800">{item.description}</span>
+                                        <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
+                                          {item.installmentsTotal > 1 ? `Parcela ${item.installmentNumber}/${item.installmentsTotal}` : 'À vista'}
+                                        </span>
+                                        {item.isThirdParty && (
+                                          <span className="bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full font-bold text-[10px] flex items-center gap-1">
+                                            <Users className="w-3 h-3" /> Terceiro: {item.thirdPartyName || 'Sem nome'}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-400">
+                                        <span>Data da compra: {format(parseISO(item.date), 'dd/MM/yyyy')}</span>
+                                        {item.isThirdParty && (
+                                          <span className="text-amber-600 font-semibold italic">(Não entra na fatura)</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                                    <div className="text-right">
+                                      <span className={cn(
+                                        "font-black text-sm block",
+                                        item.isThirdParty ? "text-amber-700" : "text-slate-800"
+                                      )}>
+                                        {formatCurrency(item.amount)}
+                                      </span>
+                                    </div>
+
+                                    {item.isThirdParty && (
+                                      <div>
+                                        {item.isThirdPartyPaid ? (
+                                          <div className="flex items-center gap-1">
+                                            <span className="bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl font-bold text-[10px] flex items-center gap-1">
+                                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                              Pago
+                                            </span>
+                                            <button
+                                              onClick={() => handleToggleThirdPartyPaid(item.purchaseId)}
+                                              className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                                              title="Desmarcar como Pago"
+                                            >
+                                              <RefreshCw className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            onClick={() => handleToggleThirdPartyPaid(item.purchaseId)}
+                                            className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-[11px] rounded-xl transition-all shadow-sm flex items-center gap-1"
+                                            title="Marcar que o terceiro pagou esta compra"
+                                          >
+                                            <Check className="w-3.5 h-3.5" />
+                                            <span>Marcar Pago</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        onClick={() => {
+                                          const orig = cardPurchases.find(p => p.id === item.purchaseId);
+                                          if (orig) handleStartEditCardPurchase(orig);
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                        title="Editar Compra"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        onClick={() => handleDeleteCardPurchase(item.purchaseId)}
+                                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                        title="Excluir Compra"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap justify-between items-center pt-1 text-xs text-slate-500 font-medium gap-2">
+                            <span>Total de {summary.items.length} item(ns)</span>
+                            <div className="flex items-center gap-3">
+                              {summary.thirdPartyTotalAmount > 0 && (
+                                <span className="text-amber-800 font-semibold bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl text-[11px]">
+                                  Terceiros: <strong>{formatCurrency(summary.thirdPartyTotalAmount)}</strong> (fora da fatura)
+                                </span>
+                              )}
+                              <span className="font-bold text-slate-800">
+                                Subtotal Fatura: <span className="text-indigo-600 font-black">{formatCurrency(summary.totalAmount)}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
           </motion.section>
         ) : (
           <motion.div 
@@ -3416,7 +4466,8 @@ export default function App() {
                   {editingId ? 'Editar' : 'Adicionar'} {modalType === 'earning' ? 'Ganho' : 
                             modalType === 'expense' ? 'Despesa' : 
                             modalType === 'loan' ? 'Empréstimo' : 
-                            modalType === 'investment' ? 'Investimento' : 'Cooperativa'}
+                            modalType === 'investment' ? 'Investimento' : 
+                            modalType === 'cooperative' ? 'Cooperativa' : 'Movimentação Temporária'}
                 </h3>
                 <button onClick={closeModal} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
                   <X className="w-5 h-5 text-slate-500" />
@@ -3436,15 +4487,16 @@ export default function App() {
                   />
                 </div>
 
-                {/* Category - For Earning, Expense, Loan, Cooperative or Investment */}
-                {(modalType === 'earning' || modalType === 'expense' || modalType === 'loan' || modalType === 'cooperative' || modalType === 'investment') && (
+                {/* Category - For Earning, Expense, Loan, Cooperative, Investment or Temp Movement */}
+                {(modalType === 'earning' || modalType === 'expense' || modalType === 'loan' || modalType === 'cooperative' || modalType === 'investment' || modalType === 'temp_movement') && (
                   <div className="space-y-4">
                     <div className="space-y-1">
                       <label className="text-sm font-semibold text-slate-600">
                         {modalType === 'loan' ? 'Tipo de Transação' : 
                          modalType === 'earning' ? 'Tipo de Ganho' : 
                          modalType === 'expense' ? 'Tipo de Despesa' : 
-                         modalType === 'investment' ? 'Tipo de Operação' : 'Tipo de Movimentação'}
+                         modalType === 'investment' ? 'Tipo de Operação' : 
+                         modalType === 'temp_movement' ? 'Tipo de Movimentação' : 'Tipo de Movimentação'}
                       </label>
                       <select
                         required
@@ -3485,6 +4537,12 @@ export default function App() {
                             <option value="Entrada">Entrada</option>
                             <option value="Saída">Saída</option>
                           </>
+                        ) : modalType === 'temp_movement' ? (
+                          <>
+                            <option value="Entrada Temporária">Entrada Temporária (+)</option>
+                            <option value="Saída Temporária">Saída Temporária (-)</option>
+                            <option value="Ajuste de Caixa">Ajuste de Caixa</option>
+                          </>
                         ) : (
                           <>
                             <option value="Investimento">Investimento</option>
@@ -3505,6 +4563,159 @@ export default function App() {
                           className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                         />
                         <p className="text-[10px] text-slate-400">Associe esta transação a uma prestação de contas específica.</p>
+                      </div>
+                    )}
+
+                    {((modalType === 'temp_movement' || modalType === 'cooperative') && category === 'Ajuste de Caixa') && (
+                      <div className="space-y-3 p-4 bg-purple-50/80 border border-purple-200 rounded-2xl">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-purple-900 uppercase tracking-wide flex items-center gap-1.5">
+                            <Clock className="w-4 h-4 text-purple-600" />
+                            Movimentações do Mês ({referenceMonth || format(parseISO(date), 'MM/yyyy')})
+                          </span>
+                          <span className="text-[10px] text-purple-700 bg-purple-100 px-2 py-0.5 rounded-full font-semibold">
+                            Selecione para Ajustar
+                          </span>
+                        </div>
+
+                        {/* List of temporary movements in the selected month */}
+                        {(() => {
+                          const targetMonth = referenceMonth || format(parseISO(date), 'yyyy-MM');
+                          const monthTxList = transactions.filter(t => 
+                            (t.type === 'temp_movement' || t.type === 'cooperative') &&
+                            (t.referenceMonth || format(parseISO(t.date), 'yyyy-MM')) === targetMonth
+                          );
+
+                          if (monthTxList.length === 0) {
+                            return (
+                              <p className="text-xs text-purple-700/80 italic py-2 text-center bg-white/60 rounded-xl p-2">
+                                Nenhuma movimentação temporária encontrada no mês de referência ({targetMonth}). Você pode informar o valor e descrição do ajuste livremente abaixo.
+                              </p>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                              {monthTxList.map(tx => {
+                                const isEntry = tx.category === 'Entrada Temporária' || tx.category === 'Entrada';
+                                const isSelected = selectedTempTxId === tx.id;
+                                
+                                return (
+                                  <div 
+                                    key={tx.id}
+                                    onClick={() => {
+                                      setSelectedTempTxId(tx.id);
+                                      const targetDirection = isEntry ? 'Saída' : 'Entrada';
+                                      setAdjustmentDirection(targetDirection);
+                                      setDescription(`Devolução ${targetDirection === 'Entrada' ? 'ao Caixa' : 'ao Dono'}: ${tx.description || (isEntry ? 'Entrada' : 'Saída')}`);
+                                      setAmount(tx.amount.toString());
+                                    }}
+                                    className={cn(
+                                      "p-3 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-2",
+                                      isSelected 
+                                        ? "bg-purple-600 text-white border-purple-600 shadow-md scale-[0.99]" 
+                                        : "bg-white hover:bg-purple-100/60 border-purple-100 text-slate-800"
+                                    )}
+                                  >
+                                    <div className="space-y-0.5 min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <span className="font-bold text-xs truncate">
+                                          {tx.description || (isEntry ? 'Entrada Temporária' : 'Saída Temporária')}
+                                        </span>
+                                        <span className={cn(
+                                          "text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase",
+                                          isSelected 
+                                            ? "bg-purple-500 text-white" 
+                                            : isEntry ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                                        )}>
+                                          {isEntry ? 'Entrada (+)' : 'Saída (-)'}
+                                        </span>
+                                      </div>
+                                      <p className={cn("text-[10px]", isSelected ? "text-purple-100" : "text-slate-400")}>
+                                        {format(parseISO(tx.date), "dd/MM/yyyy")} • {isEntry ? 'Devolver ao dono (Saída)' : 'Devolver ao caixa (Entrada)'}
+                                      </p>
+                                    </div>
+
+                                    <div className="text-right shrink-0">
+                                      <span className={cn("font-black text-xs", isSelected ? "text-white" : isEntry ? "text-emerald-600" : "text-rose-600")}>
+                                        {isEntry ? '+' : '-'} {formatCurrency(tx.amount)}
+                                      </span>
+                                      {tx.isReturned && (
+                                        <p className={cn("text-[9px] font-bold", isSelected ? "text-purple-200" : "text-emerald-600")}>
+                                          ✓ Devolvido
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Direction selector: Entrada (+) vs Saída (-) */}
+                        <div className="pt-2 border-t border-purple-200/60 space-y-2">
+                          <label className="text-xs font-bold text-slate-700 block">
+                            Tipo de Devolução / Ajuste:
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setAdjustmentDirection('Entrada')}
+                              className={cn(
+                                "py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-all",
+                                adjustmentDirection === 'Entrada'
+                                  ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                                  : "bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                              )}
+                            >
+                              <TrendingUp className="w-3.5 h-3.5" />
+                              Entrada (Devolvendo ao Caixa +)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAdjustmentDirection('Saída')}
+                              className={cn(
+                                "py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-all",
+                                adjustmentDirection === 'Saída'
+                                  ? "bg-rose-600 text-white border-rose-600 shadow-sm"
+                                  : "bg-white text-rose-700 border-rose-200 hover:bg-rose-50"
+                              )}
+                            >
+                              <TrendingDown className="w-3.5 h-3.5" />
+                              Saída (Devolvendo ao Dono -)
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Quick Amount Helper if selected */}
+                        {selectedTempTxId && (() => {
+                          const selTx = transactions.find(t => t.id === selectedTempTxId);
+                          if (!selTx) return null;
+                          return (
+                            <div className="pt-1 flex items-center justify-between text-xs bg-white/90 p-2.5 rounded-xl border border-purple-100">
+                              <span className="text-slate-600 font-medium">
+                                Valor original: <strong>{formatCurrency(selTx.amount)}</strong>
+                              </span>
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setAmount((selTx.amount / 2).toString())}
+                                  className="px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg text-[10px] font-bold"
+                                >
+                                  Metade
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAmount(selTx.amount.toString())}
+                                  className="px-2 py-1 bg-purple-600 text-white hover:bg-purple-700 rounded-lg text-[10px] font-bold"
+                                >
+                                  Valor Total ({formatCurrency(selTx.amount)})
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -4148,6 +5359,284 @@ export default function App() {
                   )}
                 </div>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Card Modal */}
+      <AnimatePresence>
+        {isCardModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsCardModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">
+                  {editingCardId ? 'Editar Cartão' : 'Novo Cartão de Crédito'}
+                </h3>
+                <button onClick={() => setIsCardModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveCard} className="p-6 space-y-4">
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Nome do Cartão / Banco</label>
+                  <input
+                    type="text"
+                    required
+                    value={cardName}
+                    onChange={(e) => setCardName(e.target.value)}
+                    placeholder="Ex: Nubank, Itaú, XP"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Limite do Cartão (R$)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={formatCurrencyInput(cardLimit)}
+                    onChange={(e) => handleCurrencyInputChange(e, setCardLimit)}
+                    placeholder="0,00"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-sm font-semibold text-slate-600">Dia do Fechamento</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      required
+                      value={cardClosingDay}
+                      onChange={(e) => setCardClosingDay(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-semibold text-slate-600">Dia do Vencimento</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      required
+                      value={cardDueDay}
+                      onChange={(e) => setCardDueDay(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Últimos 4 Dígitos</label>
+                  <input
+                    type="text"
+                    maxLength={4}
+                    value={cardLastDigits}
+                    onChange={(e) => setCardLastDigits(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Ex: 4321"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Estilo do Cartão</label>
+                  <div className="grid grid-cols-4 gap-2 pt-1">
+                    {[
+                      { name: 'Roxo', class: 'from-purple-600 to-indigo-700' },
+                      { name: 'Laranja', class: 'from-orange-500 to-amber-600' },
+                      { name: 'Azul', class: 'from-blue-600 to-cyan-700' },
+                      { name: 'Escuro', class: 'from-slate-800 to-slate-950' },
+                    ].map(theme => (
+                      <button
+                        type="button"
+                        key={theme.name}
+                        onClick={() => setCardColor(theme.class)}
+                        className={cn(
+                          "h-10 rounded-xl bg-gradient-to-br transition-all border-2",
+                          theme.class,
+                          cardColor === theme.class ? "border-indigo-600 scale-105 shadow-md" : "border-transparent"
+                        )}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <button 
+                  type="submit"
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                >
+                  {editingCardId ? 'Atualizar Cartão' : 'Cadastrar Cartão'}
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Card Purchase Modal */}
+      <AnimatePresence>
+        {isCardPurchaseModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsCardPurchaseModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-xl font-bold text-slate-800">
+                  {editingCardPurchaseId ? 'Editar Compra no Cartão' : 'Nova Compra no Cartão'}
+                </h3>
+                <button onClick={() => setIsCardPurchaseModalOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveCardPurchase} className="p-6 space-y-4">
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Selecione o Cartão</label>
+                  <select
+                    value={selectedCardId || (creditCards[0]?.id || '')}
+                    onChange={(e) => setSelectedCardId(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white font-semibold"
+                  >
+                    {creditCards.map(c => (
+                      <option key={c.id} value={c.id}>{c.name} (•••• {c.lastDigits})</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Descrição da Compra</label>
+                  <input
+                    type="text"
+                    required
+                    value={cardPurchaseDescription}
+                    onChange={(e) => setCardPurchaseDescription(e.target.value)}
+                    placeholder="Ex: Supermercado, Celular, Passagens"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Valor Total da Compra (R$)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={formatCurrencyInput(cardPurchaseAmount)}
+                    onChange={(e) => handleCurrencyInputChange(e, setCardPurchaseAmount)}
+                    placeholder="0,00"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-sm font-semibold text-slate-600">Data da Compra</label>
+                    <input
+                      type="date"
+                      required
+                      value={cardPurchaseDate}
+                      onChange={(e) => setCardPurchaseDate(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-sm font-semibold text-slate-600">Número de Parcelas</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="36"
+                      required
+                      value={cardPurchaseInstallments}
+                      onChange={(e) => setCardPurchaseInstallments(e.target.value)}
+                      placeholder="1"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                {cardPurchaseAmount && parseInt(cardPurchaseInstallments, 10) > 1 && (
+                  <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-800 flex justify-between font-bold">
+                    <span>Valor por parcela ({cardPurchaseInstallments}x):</span>
+                    <span>{formatCurrency((parseFloat(cardPurchaseAmount) || 0) / (parseInt(cardPurchaseInstallments, 10) || 1))}</span>
+                  </div>
+                )}
+
+                {/* Compra de Terceiro */}
+                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-amber-600" />
+                      <span className="text-sm font-bold text-slate-700">Compra de Terceiro?</span>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        checked={isThirdPartyPurchase}
+                        onChange={(e) => setIsThirdPartyPurchase(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                    </label>
+                  </div>
+
+                  {isThirdPartyPurchase && (
+                    <motion.div 
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      className="space-y-1.5 pt-1"
+                    >
+                      <label className="text-xs font-semibold text-slate-600">Nome da Pessoa / Terceiro</label>
+                      <input
+                        type="text"
+                        required={isThirdPartyPurchase}
+                        value={thirdPartyName}
+                        onChange={(e) => setThirdPartyName(e.target.value)}
+                        placeholder="Ex: João, Maria, Amigo"
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all text-sm bg-white"
+                      />
+                      <p className="text-[11px] text-amber-700 font-medium">
+                        * Esta compra será registrada no cartão, mas <strong>não será somada ao valor total da fatura</strong>.
+                      </p>
+                    </motion.div>
+                  )}
+                </div>
+
+                <button 
+                  type="submit"
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                >
+                  {editingCardPurchaseId ? 'Salvar Alterações' : 'Lançar Compra no Cartão'}
+                </button>
+              </form>
             </motion.div>
           </div>
         )}
