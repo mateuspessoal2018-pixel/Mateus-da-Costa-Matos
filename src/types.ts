@@ -19,6 +19,7 @@ export interface CardPurchase {
   installmentsCount: number; // Number of installments (1 for cash)
   category?: string;
   notes?: string;
+  isRecurring?: boolean; // Monthly recurring subscription (e.g., Netflix, Spotify)
   isThirdParty?: boolean;
   thirdPartyName?: string;
   isThirdPartyPaid?: boolean;
@@ -62,6 +63,11 @@ export interface Debt {
   isPaid: boolean;
   paidDate?: string;
   month: string; // Format "YYYY-MM"
+  isCardInvoice?: boolean;
+  cardId?: string;
+  recurringGroupId?: string;
+  installmentIndex?: number;
+  totalInstallments?: number;
 }
 
 export interface FinancialState {

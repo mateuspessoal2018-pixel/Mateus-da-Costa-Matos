@@ -37,7 +37,8 @@ import {
   ShoppingBag,
   CalendarDays,
   CheckCircle2,
-  ChevronRight
+  ChevronRight,
+  Info
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, isSameDay, parseISO, addDays, differenceInDays } from 'date-fns';
@@ -209,12 +210,34 @@ export default function App() {
   const [cardPurchaseDate, setCardPurchaseDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [cardPurchaseInstallments, setCardPurchaseInstallments] = useState('1');
   const [cardPurchaseCategory, setCardPurchaseCategory] = useState('Geral');
+  const [isRecurringPurchase, setIsRecurringPurchase] = useState(false);
   const [isThirdPartyPurchase, setIsThirdPartyPurchase] = useState(false);
   const [thirdPartyName, setThirdPartyName] = useState('');
 
   // Invoice Filter state
   const [selectedCardIdForFilter, setSelectedCardIdForFilter] = useState<string>('all');
   const [cardInvoiceMonthFilter, setCardInvoiceMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
+
+  // Pay Invoice Modal state
+  const [isPayInvoiceModalOpen, setIsPayInvoiceModalOpen] = useState(false);
+  const [payInvoiceCard, setPayInvoiceCard] = useState<CreditCard | null>(null);
+  const [payInvoiceMonth, setPayInvoiceMonth] = useState<string>('');
+  const [payInvoiceTotalAmount, setPayInvoiceTotalAmount] = useState<number>(0);
+  const [payInvoiceCustomAmount, setPayInvoiceCustomAmount] = useState<string>('');
+
+  // Deleted Debt IDs state
+  const [deletedDebtIds, setDeletedDebtIds] = useState<string[]>([]);
+
+  // Confirmation Modal state
+  const [confirmModalState, setConfirmModalState] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    variant?: 'danger' | 'primary';
+    onConfirm: () => void;
+  } | null>(null);
 
   // Debt Notifications state
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -479,27 +502,13 @@ export default function App() {
     return 'Outros';
   };
 
-  // Debt Notifications Memo
-  const debtNotifications = useMemo(() => {
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const in7DaysStr = format(addDays(new Date(), 7), 'yyyy-MM-dd');
-
-    const unpaidDebts = debts.filter(d => !d.isPaid);
-
-    const overdue = unpaidDebts.filter(d => d.dueDate < todayStr);
-    const dueToday = unpaidDebts.filter(d => d.dueDate === todayStr);
-    const dueSoon = unpaidDebts.filter(d => d.dueDate > todayStr && d.dueDate <= in7DaysStr);
-
-    return {
-      overdue,
-      dueToday,
-      dueSoon,
-      totalAlerts: overdue.length + dueToday.length + dueSoon.length
-    };
-  }, [debts]);
-
   // Card Invoice Calculations
-  const getInvoiceMonthForPurchase = (purchaseDateStr: string, closingDay: number, installmentIndex: number = 0): string => {
+  const getInvoiceMonthForPurchase = (
+    purchaseDateStr: string,
+    closingDay: number,
+    dueDay: number,
+    installmentIndex: number = 0
+  ): string => {
     if (!purchaseDateStr) return format(new Date(), 'yyyy-MM');
     const parts = purchaseDateStr.split('-');
     if (parts.length < 3) return format(new Date(), 'yyyy-MM');
@@ -508,7 +517,18 @@ export default function App() {
     let month = parseInt(parts[1], 10);
     const day = parseInt(parts[2], 10);
 
+    // 1) Se a compra foi feita após o dia do fechamento do cartão, cai no ciclo do mês seguinte
     if (day > closingDay) {
+      month += 1;
+      if (month > 12) {
+        month = 1;
+        year += 1;
+      }
+    }
+
+    // 2) Se o dia de vencimento for menor ou igual ao dia de fechamento (ex: fecha dia 25, vence dia 5),
+    // a fatura correspondente a esse fechamento vence no MÊS SEGUINTE ao fechamento.
+    if (dueDay <= closingDay) {
       month += 1;
       if (month > 12) {
         month = 1;
@@ -536,6 +556,7 @@ export default function App() {
       installmentNumber: number;
       installmentsTotal: number;
       amount: number;
+      isRecurring?: boolean;
       isThirdParty?: boolean;
       thirdPartyName?: string;
       isThirdPartyPaid?: boolean;
@@ -547,30 +568,55 @@ export default function App() {
     let thirdPartyTotalAmount = 0;
 
     purchasesForCard.forEach(p => {
-      const count = p.installmentsCount || 1;
-      const installmentAmount = p.amount / count;
-
-      for (let i = 0; i < count; i++) {
-        const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, i);
-        if (invMonth === targetMonth) {
+      if (p.isRecurring) {
+        const firstInvMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, 0);
+        if (targetMonth >= firstInvMonth) {
           if (!p.isThirdParty) {
-            totalAmount += installmentAmount;
+            totalAmount += p.amount;
           } else {
-            thirdPartyTotalAmount += installmentAmount;
+            thirdPartyTotalAmount += p.amount;
           }
           items.push({
             purchaseId: p.id,
             description: p.description,
             date: p.date,
             category: p.category,
-            installmentNumber: i + 1,
-            installmentsTotal: count,
-            amount: installmentAmount,
+            installmentNumber: 1,
+            installmentsTotal: 1,
+            amount: p.amount,
+            isRecurring: true,
             isThirdParty: p.isThirdParty,
             thirdPartyName: p.thirdPartyName,
             isThirdPartyPaid: p.isThirdPartyPaid,
             thirdPartyPaidDate: p.thirdPartyPaidDate
           });
+        }
+      } else {
+        const count = p.installmentsCount || 1;
+        const installmentAmount = p.amount / count;
+
+        for (let i = 0; i < count; i++) {
+          const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, i);
+          if (invMonth === targetMonth) {
+            if (!p.isThirdParty) {
+              totalAmount += installmentAmount;
+            } else {
+              thirdPartyTotalAmount += installmentAmount;
+            }
+            items.push({
+              purchaseId: p.id,
+              description: p.description,
+              date: p.date,
+              category: p.category,
+              installmentNumber: i + 1,
+              installmentsTotal: count,
+              amount: installmentAmount,
+              isThirdParty: p.isThirdParty,
+              thirdPartyName: p.thirdPartyName,
+              isThirdPartyPaid: p.isThirdPartyPaid,
+              thirdPartyPaidDate: p.thirdPartyPaidDate
+            });
+          }
         }
       }
     });
@@ -589,6 +635,118 @@ export default function App() {
       paidAmount: payment?.paidAmount
     };
   };
+
+  // Card Available Limit Calculation (Total Limit minus total unpaid purchases across invoices)
+  const getCardAvailableLimit = (card: CreditCard) => {
+    const purchasesForCard = cardPurchases.filter(p => p.cardId === card.id);
+    const paidMonths = new Set(
+      cardInvoicePayments
+        .filter(pay => pay.cardId === card.id)
+        .map(pay => pay.month)
+    );
+
+    let usedLimit = 0;
+
+    purchasesForCard.forEach(p => {
+      if (p.isRecurring) {
+        const firstInvMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, 0);
+        const currentMonth = format(new Date(), 'yyyy-MM');
+        if (currentMonth >= firstInvMonth && !paidMonths.has(currentMonth)) {
+          usedLimit += p.amount;
+        }
+      } else {
+        const count = p.installmentsCount || 1;
+        const installmentAmount = p.amount / count;
+
+        for (let i = 0; i < count; i++) {
+          const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, i);
+          if (!paidMonths.has(invMonth)) {
+            usedLimit += installmentAmount;
+          }
+        }
+      }
+    });
+
+    return Math.max(0, card.limit - usedLimit);
+  };
+
+  // Combined Debts (Manual Debts + Dynamic Credit Card Invoices)
+  const allDebts = useMemo(() => {
+    const monthsSet = new Set<string>();
+    
+    // Always include current month and active filter month
+    monthsSet.add(format(new Date(), 'yyyy-MM'));
+    if (debtMonthFilter) {
+      monthsSet.add(debtMonthFilter);
+    }
+
+    // Collect all invoice months from purchases
+    creditCards.forEach(card => {
+      const purchasesForCard = cardPurchases.filter(p => p.cardId === card.id);
+      purchasesForCard.forEach(p => {
+        const count = p.installmentsCount || 1;
+        for (let i = 0; i < count; i++) {
+          const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, i);
+          if (invMonth) monthsSet.add(invMonth);
+        }
+      });
+    });
+
+    // Collect all months from card invoice payments
+    cardInvoicePayments.forEach(p => {
+      if (p.month) monthsSet.add(p.month);
+    });
+
+    const cardInvoiceDebts: Debt[] = [];
+
+    creditCards.forEach(card => {
+      monthsSet.forEach(targetMonth => {
+        const summary = getCardInvoiceSummary(card, targetMonth);
+        if (summary.totalAmount > 0 || summary.isPaid) {
+          const dayPadded = String(card.dueDay || 5).padStart(2, '0');
+          const dueDateStr = `${targetMonth}-${dayPadded}`;
+
+          cardInvoiceDebts.push({
+            id: `card-invoice-${card.id}-${targetMonth}`,
+            description: `Fatura ${card.name}`,
+            amount: summary.totalAmount,
+            dueDate: dueDateStr,
+            recurrenceMonths: 1,
+            isPaid: summary.isPaid,
+            paidDate: summary.paidDate,
+            month: targetMonth,
+            isCardInvoice: true,
+            cardId: card.id
+          });
+        }
+      });
+    });
+
+    const existingManualIds = new Set(debts.map(d => d.id));
+    const uniqueCardDebts = cardInvoiceDebts.filter(cd => !existingManualIds.has(cd.id));
+
+    const deletedSet = new Set(deletedDebtIds);
+    return [...debts, ...uniqueCardDebts].filter(d => !deletedSet.has(d.id));
+  }, [debts, creditCards, cardPurchases, cardInvoicePayments, debtMonthFilter, deletedDebtIds]);
+
+  // Debt Notifications Memo
+  const debtNotifications = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const in7DaysStr = format(addDays(new Date(), 7), 'yyyy-MM-dd');
+
+    const unpaidDebts = allDebts.filter(d => !d.isPaid);
+
+    const overdue = unpaidDebts.filter(d => d.dueDate < todayStr);
+    const dueToday = unpaidDebts.filter(d => d.dueDate === todayStr);
+    const dueSoon = unpaidDebts.filter(d => d.dueDate > todayStr && d.dueDate <= in7DaysStr);
+
+    return {
+      overdue,
+      dueToday,
+      dueSoon,
+      totalAlerts: overdue.length + dueToday.length + dueSoon.length
+    };
+  }, [allDebts]);
 
   // Card & Purchase Handlers
   const handleSaveCard = (e: React.FormEvent) => {
@@ -643,10 +801,28 @@ export default function App() {
   };
 
   const handleDeleteCard = (cardId: string) => {
-    if (confirm('Tem certeza que deseja excluir este cartão e todas as compras vinculadas a ele?')) {
-      setCreditCards(prev => prev.filter(c => c.id !== cardId));
-      setCardPurchases(prev => prev.filter(p => p.cardId !== cardId));
-    }
+    if (!cardId) return;
+    const cardToDelete = creditCards.find(c => c.id === cardId);
+    const cardName = cardToDelete ? cardToDelete.name : 'este cartão';
+    
+    setConfirmModalState({
+      isOpen: true,
+      title: 'Excluir Cartão de Crédito',
+      message: `Tem certeza que deseja excluir o cartão "${cardName}"? Todas as compras e faturas vinculadas a ele serão removidas permanentemente.`,
+      confirmText: 'Sim, Excluir Cartão',
+      variant: 'danger',
+      onConfirm: () => {
+        setCreditCards(prev => prev.filter(c => c.id !== cardId));
+        setCardPurchases(prev => prev.filter(p => p.cardId !== cardId));
+        setCardInvoicePayments(prev => prev.filter(p => p.cardId !== cardId));
+
+        if (selectedCardId === cardId) setSelectedCardId('');
+        if (selectedCardIdForFilter === cardId) setSelectedCardIdForFilter('all');
+        if (editingCardId === cardId) setEditingCardId(null);
+        setIsCardModalOpen(false);
+        setConfirmModalState(null);
+      }
+    });
   };
 
   const handleStartEditCardPurchase = (purchase: CardPurchase) => {
@@ -655,8 +831,9 @@ export default function App() {
     setCardPurchaseDescription(purchase.description);
     setCardPurchaseAmount(purchase.amount.toString());
     setCardPurchaseDate(purchase.date);
-    setCardPurchaseInstallments(purchase.installmentsCount.toString());
+    setCardPurchaseInstallments((purchase.installmentsCount || 1).toString());
     setCardPurchaseCategory(purchase.category || 'Geral');
+    setIsRecurringPurchase(!!purchase.isRecurring);
     setIsThirdPartyPurchase(!!purchase.isThirdParty);
     setThirdPartyName(purchase.thirdPartyName || '');
     setIsCardPurchaseModalOpen(true);
@@ -691,8 +868,9 @@ export default function App() {
         description: cardPurchaseDescription,
         amount: numAmount,
         date: cardPurchaseDate,
-        installmentsCount: numInstallments,
+        installmentsCount: isRecurringPurchase ? 1 : numInstallments,
         category: cardPurchaseCategory,
+        isRecurring: isRecurringPurchase,
         isThirdParty: isThirdPartyPurchase,
         thirdPartyName: isThirdPartyPurchase ? thirdPartyName.trim() : undefined,
       } : p));
@@ -703,8 +881,9 @@ export default function App() {
         description: cardPurchaseDescription,
         amount: numAmount,
         date: cardPurchaseDate,
-        installmentsCount: numInstallments,
+        installmentsCount: isRecurringPurchase ? 1 : numInstallments,
         category: cardPurchaseCategory,
+        isRecurring: isRecurringPurchase,
         isThirdParty: isThirdPartyPurchase,
         thirdPartyName: isThirdPartyPurchase ? thirdPartyName.trim() : undefined,
         isThirdPartyPaid: false
@@ -718,44 +897,83 @@ export default function App() {
     setCardPurchaseAmount('');
     setCardPurchaseDate(format(new Date(), 'yyyy-MM-dd'));
     setCardPurchaseInstallments('1');
+    setIsRecurringPurchase(false);
     setIsThirdPartyPurchase(false);
     setThirdPartyName('');
   };
 
   const handleDeleteCardPurchase = (purchaseId: string) => {
-    if (confirm('Tem certeza que deseja excluir esta compra do cartão?')) {
-      setCardPurchases(prev => prev.filter(p => p.id !== purchaseId));
-    }
+    const purchase = cardPurchases.find(p => p.id === purchaseId);
+    const desc = purchase ? `"${purchase.description}"` : 'esta compra';
+
+    setConfirmModalState({
+      isOpen: true,
+      title: 'Excluir Compra do Cartão',
+      message: `Tem certeza que deseja excluir ${desc} do cartão de crédito?`,
+      confirmText: 'Sim, Excluir',
+      variant: 'danger',
+      onConfirm: () => {
+        setCardPurchases(prev => prev.filter(p => p.id !== purchaseId));
+        if (editingCardPurchaseId === purchaseId) {
+          setIsCardPurchaseModalOpen(false);
+          setEditingCardPurchaseId(null);
+        }
+        setConfirmModalState(null);
+      }
+    });
   };
 
   const handlePayInvoice = (card: CreditCard, month: string, totalAmount: number) => {
     if (totalAmount <= 0) return;
-    if (confirm(`Confirmar o pagamento da fatura do ${card.name} (${month}) no valor de ${formatCurrency(totalAmount)}?`)) {
-      const payId = `pay-${Date.now()}`;
-      const payDate = format(new Date(), 'yyyy-MM-dd');
+    setPayInvoiceCard(card);
+    setPayInvoiceMonth(month);
+    setPayInvoiceTotalAmount(totalAmount);
+    setPayInvoiceCustomAmount(totalAmount.toString());
+    setIsPayInvoiceModalOpen(true);
+  };
 
-      const newTransaction: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'expense',
-        description: `Fatura ${card.name} (${month})`,
-        amount: totalAmount,
-        date: payDate,
-        category: 'Cartão de Crédito'
-      };
+  const handleConfirmPayInvoice = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!payInvoiceCard || !payInvoiceMonth) return;
 
-      setTransactions(prev => [newTransaction, ...prev]);
+    const paidAmountNum = parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount;
+    if (paidAmountNum <= 0) return;
 
-      const newPayment: CardInvoicePayment = {
-        id: payId,
-        cardId: card.id,
-        month: month,
-        paidAmount: totalAmount,
-        paidDate: payDate,
-        transactionId: newTransaction.id
-      };
+    const payId = `pay-${Date.now()}`;
+    const payDate = format(new Date(), 'yyyy-MM-dd');
 
-      setCardInvoicePayments(prev => [...prev, newPayment]);
-    }
+    const newTransaction: Transaction = {
+      id: `tx-${Date.now()}`,
+      type: 'expense',
+      description: `Fatura ${payInvoiceCard.name} (${payInvoiceMonth})`,
+      amount: paidAmountNum,
+      date: payDate,
+      category: 'Fixa',
+      subCategory: 'Fatura de Cartão'
+    };
+
+    setTransactions(prev => [newTransaction, ...prev]);
+
+    // Give baixa to matching manual debt or card invoice debt
+    setDebts(prev => prev.map(d => {
+      if (d.month === payInvoiceMonth && (d.cardId === payInvoiceCard.id || d.description.toLowerCase().includes(payInvoiceCard.name.toLowerCase()))) {
+        return { ...d, isPaid: true, paidDate: payDate, amount: paidAmountNum };
+      }
+      return d;
+    }));
+
+    const newPayment: CardInvoicePayment = {
+      id: payId,
+      cardId: payInvoiceCard.id,
+      month: payInvoiceMonth,
+      paidAmount: paidAmountNum,
+      paidDate: payDate,
+      transactionId: newTransaction.id
+    };
+
+    setCardInvoicePayments(prev => [...prev, newPayment]);
+    setIsPayInvoiceModalOpen(false);
+    setPayInvoiceCard(null);
   };
 
   // Report state
@@ -1153,6 +1371,7 @@ export default function App() {
         const monthsCount = parseInt(debtRecurrence) || 1;
         if (monthsCount > 1) {
           const baseDate = parseISO(date);
+          const recurringGroupId = `rec-${Date.now()}`;
           const additionalDebts: Debt[] = [];
           for (let i = 1; i < monthsCount; i++) {
             const d = new Date(baseDate);
@@ -1163,9 +1382,12 @@ export default function App() {
               description: `${description} (${i + 1}/${monthsCount})`,
               amount: parseFloat(amount),
               dueDate: format(d, 'yyyy-MM-dd'),
-              recurrenceMonths: 1,
+              recurrenceMonths: monthsCount,
               isPaid: false,
-              month: format(d, 'yyyy-MM')
+              month: format(d, 'yyyy-MM'),
+              recurringGroupId,
+              installmentIndex: i + 1,
+              totalInstallments: monthsCount
             };
             additionalDebts.push(debt);
           }
@@ -1176,6 +1398,7 @@ export default function App() {
     } else {
       const baseDate = parseISO(date);
       const monthsCount = parseInt(debtRecurrence) || 1;
+      const recurringGroupId = monthsCount > 1 ? `rec-${Date.now()}` : undefined;
       const newDebts: Debt[] = [];
 
       for (let i = 0; i < monthsCount; i++) {
@@ -1187,14 +1410,17 @@ export default function App() {
           description: monthsCount > 1 ? `${description} (${i + 1}/${monthsCount})` : description,
           amount: parseFloat(amount),
           dueDate: format(d, 'yyyy-MM-dd'),
-          recurrenceMonths: 1,
+          recurrenceMonths: monthsCount,
           isPaid: false,
-          month: format(d, 'yyyy-MM')
+          month: format(d, 'yyyy-MM'),
+          recurringGroupId,
+          installmentIndex: i + 1,
+          totalInstallments: monthsCount
         };
         newDebts.push(debt);
       }
 
-      setDebts([...newDebts, ...debts]);
+      setDebts(prev => [...newDebts, ...prev]);
     }
 
     setIsDebtModalOpen(false);
@@ -1206,7 +1432,71 @@ export default function App() {
   };
 
   const deleteDebt = (id: string) => {
-    setDebts(prev => prev.filter(d => d.id !== id));
+    const targetDebt = debts.find(d => d.id === id);
+    if (!targetDebt) {
+      setDebts(prev => prev.filter(d => d.id !== id));
+      setDeletedDebtIds(prev => [...prev, id]);
+      return;
+    }
+
+    let matchingIds: string[] = [targetDebt.id];
+
+    if (targetDebt.recurringGroupId) {
+      const groupDebts = debts.filter(d => 
+        d.recurringGroupId === targetDebt.recurringGroupId && 
+        (d.installmentIndex || 1) >= (targetDebt.installmentIndex || 1)
+      );
+      if (groupDebts.length > 0) {
+        matchingIds = groupDebts.map(d => d.id);
+      }
+    } else {
+      const match = targetDebt.description.match(/^(.*?)\s*\((\d+)\/(\d+)\)$/);
+      if (match) {
+        const baseTitle = match[1].trim();
+        const currentIdx = parseInt(match[2], 10);
+        
+        const matchingSeries = debts.filter(d => {
+          const m = d.description.match(/^(.*?)\s*\((\d+)\/(\d+)\)$/);
+          if (m && m[1].trim() === baseTitle) {
+            const idx = parseInt(m[2], 10);
+            return idx >= currentIdx;
+          }
+          return false;
+        });
+        if (matchingSeries.length > 0) {
+          matchingIds = matchingSeries.map(d => d.id);
+        }
+      }
+    }
+
+    if (matchingIds.length > 1) {
+      setConfirmModalState({
+        isOpen: true,
+        title: 'Excluir Dívida Recorrente',
+        message: `Esta dívida possui recorrência. Deseja excluir "${targetDebt.description}" e todas as parcelas/recorrências dos meses subsequentes (${matchingIds.length} ao total)?`,
+        confirmText: 'Excluir Esta e Subsequentes',
+        variant: 'danger',
+        onConfirm: () => {
+          const idsSet = new Set(matchingIds);
+          setDebts(prev => prev.filter(d => !idsSet.has(d.id)));
+          setDeletedDebtIds(prev => [...prev, ...matchingIds]);
+          setConfirmModalState(null);
+        }
+      });
+    } else {
+      setConfirmModalState({
+        isOpen: true,
+        title: 'Excluir Dívida',
+        message: `Tem certeza que deseja excluir a dívida "${targetDebt.description}"?`,
+        confirmText: 'Sim, Excluir',
+        variant: 'danger',
+        onConfirm: () => {
+          setDebts(prev => prev.filter(d => d.id !== id));
+          setDeletedDebtIds(prev => [...prev, id]);
+          setConfirmModalState(null);
+        }
+      });
+    }
   };
 
   const startEditDebt = (d: Debt) => {
@@ -3351,10 +3641,10 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6 pb-20"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-2xl font-bold text-slate-800">Dívidas</h2>
-                <p className="text-slate-500 text-sm">Gerencie suas contas fixas e variáveis</p>
+                <p className="text-slate-500 text-sm">Gerencie suas contas e faturas dos cartões de crédito</p>
               </div>
               <div className="flex items-center gap-3">
                 <input 
@@ -3363,11 +3653,25 @@ export default function App() {
                   onChange={(e) => setDebtMonthFilter(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+                <button 
+                  onClick={() => {
+                    setEditingDebtId(null);
+                    setDescription('');
+                    setAmount('');
+                    setDate(format(new Date(), 'yyyy-MM-dd'));
+                    setDebtRecurrence('1');
+                    setIsDebtModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm rounded-xl transition-all shadow-md shadow-indigo-100 flex items-center gap-2 shrink-0"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  Nova Dívida
+                </button>
               </div>
             </div>
 
             {(() => {
-              const monthDebts = debts.filter(d => d.month === debtMonthFilter);
+              const monthDebts = allDebts.filter(d => d.month === debtMonthFilter);
               const pending = monthDebts
                 .filter(d => !d.isPaid)
                 .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
@@ -3400,38 +3704,70 @@ export default function App() {
                         {pending.map(d => (
                           <div key={d.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
                             <div className="flex items-center gap-4">
-                              <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center">
-                                <AlertCircle className="text-rose-500 w-5 h-5" />
-                              </div>
+                              {d.isCardInvoice ? (
+                                <div className="w-10 h-10 rounded-xl bg-purple-50 flex items-center justify-center shrink-0">
+                                  <CreditCardIcon className="text-purple-600 w-5 h-5" />
+                                </div>
+                              ) : (
+                                <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center shrink-0">
+                                  <AlertCircle className="text-rose-500 w-5 h-5" />
+                                </div>
+                              )}
                               <div>
-                                <p className="font-bold text-slate-800">{d.description}</p>
+                                <div className="flex items-center gap-2">
+                                  <p className="font-bold text-slate-800">{d.description}</p>
+                                  {d.isCardInvoice && (
+                                    <span className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
+                                      Fatura de Cartão
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-xs text-slate-400">Vence em {format(parseISO(d.dueDate), "d 'de' MMMM", { locale: ptBR })}</p>
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
                               <span className="font-black text-rose-600 mr-2">{formatCurrency(d.amount)}</span>
-                              <button 
-                                onClick={() => startEditDebt(d)}
-                                className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                                title="Editar"
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button 
-                                onClick={() => deleteDebt(d.id)}
-                                className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                title="Excluir"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {d.isCardInvoice ? (
+                                <button 
+                                  onClick={() => setActiveView('cards')}
+                                  className="p-2 text-slate-400 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition-colors"
+                                  title="Ver Compras do Cartão"
+                                >
+                                  <CreditCardIcon className="w-4 h-4" />
+                                </button>
+                              ) : (
+                                <>
+                                  <button 
+                                    onClick={() => startEditDebt(d)}
+                                    className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                    title="Editar"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button 
+                                    onClick={() => deleteDebt(d.id)}
+                                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                    title="Excluir"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
                               <button 
                                 onClick={() => {
-                                  setModalType('expense');
-                                  setCategory('Fixa');
-                                  setDescription(d.description);
-                                  setAmount(d.amount.toString());
-                                  setSelectedDebtId(d.id);
-                                  setIsModalOpen(true);
+                                  if (d.isCardInvoice && d.cardId) {
+                                    const card = creditCards.find(c => c.id === d.cardId);
+                                    if (card) {
+                                      handlePayInvoice(card, d.month, d.amount);
+                                    }
+                                  } else {
+                                    setModalType('expense');
+                                    setCategory('Fixa');
+                                    setDescription(d.description);
+                                    setAmount(d.amount.toString());
+                                    setSelectedDebtId(d.id);
+                                    setIsModalOpen(true);
+                                  }
                                 }}
                                 className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-bold hover:bg-emerald-100 transition-colors ml-2"
                               >
@@ -3455,11 +3791,18 @@ export default function App() {
                         {paid.map(d => (
                           <div key={d.id} className="p-4 flex items-center justify-between">
                             <div className="flex items-center gap-4">
-                              <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center">
+                              <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center shrink-0">
                                 <CheckCircle className="text-emerald-500 w-5 h-5" />
                               </div>
                               <div>
-                                <p className="font-bold text-slate-800 line-through">{d.description}</p>
+                                <div className="flex items-center gap-2">
+                                  <p className="font-bold text-slate-800 line-through">{d.description}</p>
+                                  {d.isCardInvoice && (
+                                    <span className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
+                                      Fatura Paga
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-xs text-slate-400">Pago em {d.paidDate ? format(parseISO(d.paidDate), "d/MM/yyyy") : '-'}</p>
                               </div>
                             </div>
@@ -3468,7 +3811,7 @@ export default function App() {
                               <button 
                                 onClick={() => deleteDebt(d.id)}
                                 className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                title="Excluir"
+                                title="Excluir Dívida"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -3990,6 +4333,7 @@ export default function App() {
                       setCardPurchaseAmount('');
                       setCardPurchaseDate(format(new Date(), 'yyyy-MM-dd'));
                       setCardPurchaseInstallments('1');
+                      setIsRecurringPurchase(false);
                       setIsThirdPartyPurchase(false);
                       setThirdPartyName('');
                       setIsCardPurchaseModalOpen(true);
@@ -4040,8 +4384,32 @@ export default function App() {
                             <span className="text-[10px] font-bold text-white/70 uppercase tracking-widest block">Cartão de Crédito</span>
                             <h4 className="text-xl font-black">{card.name}</h4>
                           </div>
-                          <div className="flex items-center gap-1 bg-black/20 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-bold">
-                            <span>•••• {card.lastDigits || '4321'}</span>
+                          <div className="flex items-center gap-2">
+                            <div className="bg-black/20 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-bold">
+                              <span>•••• {card.lastDigits || '4321'}</span>
+                            </div>
+                            <div className="flex items-center gap-1 bg-black/40 backdrop-blur-md rounded-xl p-1">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleStartEditCard(card);
+                                }}
+                                className="p-1.5 hover:bg-white/20 rounded-lg text-white transition-colors"
+                                title="Editar Dados do Cartão (Fechamento/Vencimento)"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteCard(card.id);
+                                }}
+                                className="p-1.5 hover:bg-rose-500/80 rounded-lg text-white transition-colors"
+                                title="Excluir Cartão"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
 
@@ -4052,38 +4420,28 @@ export default function App() {
                               <span className="font-bold">{formatCurrency(cardSummary.totalAmount)}</span>
                             </div>
                             <div className="flex justify-between text-xs text-white/80">
-                              <span>Limite Total:</span>
-                              <span className="font-bold">{formatCurrency(card.limit)}</span>
+                              <span>Limite Disponível:</span>
+                              <span className="font-bold">{formatCurrency(getCardAvailableLimit(card))}</span>
                             </div>
                           </div>
 
                           <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-white/90 font-medium">
-                            <span>Fecha dia {card.closingDay}</span>
-                            <span>Vence dia {card.dueDay}</span>
+                            <div>
+                              <span>Fecha dia <strong className="font-bold">{card.closingDay}</strong></span>
+                              <span className="mx-1.5">•</span>
+                              <span>Vence dia <strong className="font-bold">{card.dueDay}</strong></span>
+                            </div>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStartEditCard(card);
+                              }}
+                              className="px-2.5 py-1 bg-white/20 hover:bg-white/30 active:scale-95 rounded-lg text-[10px] font-bold transition-all text-white flex items-center gap-1 shadow-sm"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Editar</span>
+                            </button>
                           </div>
-                        </div>
-
-                        <div className="absolute top-4 right-4 flex items-center gap-1 opacity-0 hover:opacity-100 transition-opacity bg-black/40 backdrop-blur-md rounded-xl p-1">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleStartEditCard(card);
-                            }}
-                            className="p-1 hover:bg-white/20 rounded-lg text-white"
-                            title="Editar Cartão"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteCard(card.id);
-                            }}
-                            className="p-1 hover:bg-rose-500/50 rounded-lg text-white"
-                            title="Excluir Cartão"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       </div>
                     );
@@ -4192,9 +4550,15 @@ export default function App() {
                                     <div>
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="font-bold text-slate-800">{item.description}</span>
-                                        <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
-                                          {item.installmentsTotal > 1 ? `Parcela ${item.installmentNumber}/${item.installmentsTotal}` : 'À vista'}
-                                        </span>
+                                        {item.isRecurring ? (
+                                          <span className="bg-purple-100 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full font-bold text-[10px] flex items-center gap-1">
+                                            <RefreshCw className="w-3 h-3 text-purple-600" /> Recorrente / Assinatura
+                                          </span>
+                                        ) : (
+                                          <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
+                                            {item.installmentsTotal > 1 ? `Parcela ${item.installmentNumber}/${item.installmentsTotal}` : 'À vista'}
+                                          </span>
+                                        )}
                                         {item.isThirdParty && (
                                           <span className="bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full font-bold text-[10px] flex items-center gap-1">
                                             <Users className="w-3 h-3" /> Terceiro: {item.thirdPartyName || 'Sem nome'}
@@ -5428,6 +5792,7 @@ export default function App() {
                       onChange={(e) => setCardClosingDay(e.target.value)}
                       className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                     />
+                    <p className="text-[10px] text-slate-400">Dia do mês que a fatura fecha</p>
                   </div>
                   <div className="space-y-1">
                     <label className="text-sm font-semibold text-slate-600">Dia do Vencimento</label>
@@ -5440,7 +5805,21 @@ export default function App() {
                       onChange={(e) => setCardDueDay(e.target.value)}
                       className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                     />
+                    <p className="text-[10px] text-slate-400">Dia de vencimento da fatura</p>
                   </div>
+                </div>
+
+                {/* Calculation Logic Info */}
+                <div className="p-3 bg-indigo-50/80 border border-indigo-100 rounded-xl text-xs text-indigo-900 leading-relaxed space-y-1">
+                  <p className="font-bold text-indigo-800 flex items-center gap-1">
+                    <Info className="w-3.5 h-3.5 text-indigo-600" /> Regra do Vencimento da Fatura:
+                  </p>
+                  <p className="text-[11px] text-indigo-950">
+                    • Compras realizadas <strong>antes do dia {cardClosingDay || '25'}</strong> fecham no mês atual e vencem no dia <strong>{cardDueDay || '5'}</strong> do mês seguinte (ex: compra 12/Ago vence 05/Set).
+                  </p>
+                  <p className="text-[11px] text-indigo-950">
+                    • Compras realizadas <strong>após o dia {cardClosingDay || '25'}</strong> vão para a fatura do ciclo seguinte (ex: compra 28/Ago vence 05/Out).
+                  </p>
                 </div>
 
                 <div className="space-y-1">
@@ -5478,12 +5857,32 @@ export default function App() {
                   </div>
                 </div>
 
-                <button 
-                  type="submit"
-                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
-                >
-                  {editingCardId ? 'Atualizar Cartão' : 'Cadastrar Cartão'}
-                </button>
+                {editingCardId ? (
+                  <div className="flex items-center gap-3 pt-3">
+                    <button 
+                      type="button"
+                      onClick={() => handleDeleteCard(editingCardId)}
+                      className="px-4 py-3.5 rounded-2xl font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 transition-all flex items-center justify-center gap-2"
+                      title="Excluir este cartão"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Excluir</span>
+                    </button>
+                    <button 
+                      type="submit"
+                      className="flex-1 py-3.5 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98]"
+                    >
+                      Atualizar Cartão
+                    </button>
+                  </div>
+                ) : (
+                  <button 
+                    type="submit"
+                    className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                  >
+                    Cadastrar Cartão
+                  </button>
+                )}
               </form>
             </motion.div>
           </div>
@@ -5555,6 +5954,36 @@ export default function App() {
                   />
                 </div>
 
+                {/* Compra Recorrente / Assinatura Mensal */}
+                <div className="p-4 bg-purple-50/70 rounded-2xl border border-purple-100 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <RefreshCw className="w-4 h-4 text-purple-600" />
+                      <div>
+                        <span className="text-sm font-bold text-slate-800 block">Cobrança Recorrente / Assinatura?</span>
+                        <span className="text-[11px] text-slate-500 block">Netflix, Spotify, academia (cobradas todos os meses)</span>
+                      </div>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input 
+                        type="checkbox" 
+                        checked={isRecurringPurchase}
+                        onChange={(e) => {
+                          setIsRecurringPurchase(e.target.checked);
+                          if (e.target.checked) setCardPurchaseInstallments('1');
+                        }}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+                    </label>
+                  </div>
+                  {isRecurringPurchase && (
+                    <p className="text-[11px] text-purple-800 font-medium pt-1 border-t border-purple-100">
+                      • Esta compra será cobrada mensalmente nas faturas futuras sem precisar lançar de novo todo mês.
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <label className="text-sm font-semibold text-slate-600">Data da Compra</label>
@@ -5568,21 +5997,30 @@ export default function App() {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-sm font-semibold text-slate-600">Número de Parcelas</label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="36"
-                      required
-                      value={cardPurchaseInstallments}
-                      onChange={(e) => setCardPurchaseInstallments(e.target.value)}
-                      placeholder="1"
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
-                    />
+                    <label className="text-sm font-semibold text-slate-600">
+                      {isRecurringPurchase ? 'Recorrência' : 'Número de Parcelas'}
+                    </label>
+                    {isRecurringPurchase ? (
+                      <div className="px-4 py-3 rounded-xl border border-purple-200 bg-purple-50/50 text-purple-900 font-bold text-xs flex items-center justify-between h-[46px]">
+                        <span>Mensal Fixo</span>
+                        <RefreshCw className="w-3.5 h-3.5 text-purple-600" />
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        min="1"
+                        max="36"
+                        required
+                        value={cardPurchaseInstallments}
+                        onChange={(e) => setCardPurchaseInstallments(e.target.value)}
+                        placeholder="1"
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                      />
+                    )}
                   </div>
                 </div>
 
-                {cardPurchaseAmount && parseInt(cardPurchaseInstallments, 10) > 1 && (
+                {!isRecurringPurchase && cardPurchaseAmount && parseInt(cardPurchaseInstallments, 10) > 1 && (
                   <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-800 flex justify-between font-bold">
                     <span>Valor por parcela ({cardPurchaseInstallments}x):</span>
                     <span>{formatCurrency((parseFloat(cardPurchaseAmount) || 0) / (parseInt(cardPurchaseInstallments, 10) || 1))}</span>
@@ -5630,13 +6068,165 @@ export default function App() {
                   )}
                 </div>
 
+                {editingCardPurchaseId ? (
+                  <div className="flex items-center gap-3 mt-4">
+                    <button 
+                      type="button"
+                      onClick={() => handleDeleteCardPurchase(editingCardPurchaseId)}
+                      className="px-4 py-3.5 rounded-2xl font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 transition-all flex items-center justify-center gap-2"
+                      title="Excluir esta compra"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Excluir</span>
+                    </button>
+                    <button 
+                      type="submit"
+                      className="flex-1 py-3.5 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98]"
+                    >
+                      Salvar Alterações
+                    </button>
+                  </div>
+                ) : (
+                  <button 
+                    type="submit"
+                    className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                  >
+                    Lançar Compra no Cartão
+                  </button>
+                )}
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Pay Invoice Modal */}
+      <AnimatePresence>
+        {isPayInvoiceModalOpen && payInvoiceCard && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsPayInvoiceModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-purple-50 text-purple-600 rounded-2xl">
+                    <CreditCardIcon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-800">Pagar Fatura do Cartão</h3>
+                    <p className="text-xs text-slate-500">{payInvoiceCard.name} • {payInvoiceMonth}</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setIsPayInvoiceModalOpen(false)} 
+                  className="p-2 hover:bg-slate-100 rounded-full transition-colors"
+                >
+                  <X className="w-5 h-5 text-slate-500" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmPayInvoice} className="p-6 space-y-4">
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 flex justify-between items-center">
+                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Valor Total Fechado</span>
+                  <span className="text-lg font-black text-slate-800">{formatCurrency(payInvoiceTotalAmount)}</span>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-sm font-semibold text-slate-600">Valor a Pagar (R$)</label>
+                  <div className="relative">
+                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="text" 
+                      inputMode="decimal"
+                      required
+                      value={formatCurrencyInput(payInvoiceCustomAmount)}
+                      onChange={(e) => handleCurrencyInputChange(e, setPayInvoiceCustomAmount)}
+                      placeholder="0,00"
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-emerald-500 outline-none font-bold text-slate-800 text-lg transition-all"
+                      autoFocus
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400">Você pode alterar o valor a ser pago (ex: pagamento parcial ou customizado).</p>
+                </div>
+
                 <button 
                   type="submit"
-                  className="w-full py-4 rounded-2xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-200 transition-all active:scale-[0.98] mt-4"
+                  className="w-full py-4 rounded-2xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-lg shadow-emerald-200 transition-all active:scale-[0.98] mt-4 flex items-center justify-center gap-2 text-base font-bold"
                 >
-                  {editingCardPurchaseId ? 'Salvar Alterações' : 'Lançar Compra no Cartão'}
+                  <CheckCircle className="w-5 h-5" />
+                  <span>Confirmar Pagamento</span>
                 </button>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Confirmation Modal */}
+      <AnimatePresence>
+        {confirmModalState?.isOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-100 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className={cn(
+                    "p-3 rounded-2xl flex items-center justify-center",
+                    confirmModalState.variant === 'danger' ? "bg-rose-100 text-rose-600" : "bg-indigo-100 text-indigo-600"
+                  )}>
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-800">{confirmModalState.title}</h3>
+                </div>
+                <button
+                  onClick={() => setConfirmModalState(null)}
+                  className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <p className="text-slate-600 text-sm leading-relaxed font-medium">
+                {confirmModalState.message}
+              </p>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmModalState(null)}
+                  className="px-4 py-2.5 rounded-xl font-bold text-slate-600 hover:bg-slate-100 text-sm transition-colors"
+                >
+                  {confirmModalState.cancelText || 'Cancelar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    confirmModalState.onConfirm();
+                  }}
+                  className={cn(
+                    "px-5 py-2.5 rounded-xl font-bold text-white text-sm transition-all shadow-md active:scale-95",
+                    confirmModalState.variant === 'danger' 
+                      ? "bg-rose-600 hover:bg-rose-700 shadow-rose-200" 
+                      : "bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200"
+                  )}
+                >
+                  {confirmModalState.confirmText || 'Confirmar'}
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
