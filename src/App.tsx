@@ -41,7 +41,7 @@ import {
   Info
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { format, isSameDay, parseISO, addDays, differenceInDays } from 'date-fns';
+import { format, isSameDay, parseISO, addDays, addMonths, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -503,6 +503,31 @@ export default function App() {
   };
 
   // Card Invoice Calculations
+  const getAdjustedCardDueDate = (dueDay: number, targetMonth: string): string => {
+    if (!targetMonth || !dueDay) return format(new Date(), 'yyyy-MM-dd');
+    const parts = targetMonth.split('-');
+    if (parts.length < 2) return format(new Date(), 'yyyy-MM-dd');
+    
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10) - 1; // 0-indexed month for Date
+    
+    // 1. Cap day to total days in target month (proportional day: e.g. 31 -> 30 for Sept, 28/29 for Feb)
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const actualDay = Math.min(Math.max(1, dueDay), daysInMonth);
+    
+    let dateObj = new Date(year, month, actualDay);
+    
+    // 2. Business day rule for credit cards: If due date falls on Saturday or Sunday, shift to Monday
+    const dayOfWeek = dateObj.getDay(); // 0 = Sunday, 6 = Saturday
+    if (dayOfWeek === 6) {
+      dateObj = addDays(dateObj, 2);
+    } else if (dayOfWeek === 0) {
+      dateObj = addDays(dateObj, 1);
+    }
+    
+    return format(dateObj, 'yyyy-MM-dd');
+  };
+
   const getInvoiceMonthForPurchase = (
     purchaseDateStr: string,
     closingDay: number,
@@ -703,8 +728,7 @@ export default function App() {
       monthsSet.forEach(targetMonth => {
         const summary = getCardInvoiceSummary(card, targetMonth);
         if (summary.totalAmount > 0 || summary.isPaid) {
-          const dayPadded = String(card.dueDay || 5).padStart(2, '0');
-          const dueDateStr = `${targetMonth}-${dayPadded}`;
+          const dueDateStr = getAdjustedCardDueDate(card.dueDay || 5, targetMonth);
 
           cardInvoiceDebts.push({
             id: `card-invoice-${card.id}-${targetMonth}`,
@@ -1353,33 +1377,61 @@ export default function App() {
     });
   };
 
+  const getRemainingMonthsInYear = (dateStr: string) => {
+    if (!dateStr) return 12;
+    try {
+      const d = parseISO(dateStr);
+      if (isNaN(d.getTime())) return 12;
+      return 12 - d.getMonth();
+    } catch {
+      return 12;
+    }
+  };
+
   const handleAddDebt = (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || !description || !date) return;
 
+    const cleanTitle = description.replace(/\s*\(\d+\/\d+\)$/, '').trim();
+
     if (editingDebtId) {
       setDebts(prev => {
+        const currentDebt = prev.find(d => d.id === editingDebtId);
+        const monthsCount = parseInt(debtRecurrence) || 1;
+
+        // If it belongs to a recurring group, update description and amount across all debts in that group!
+        if (currentDebt?.recurringGroupId) {
+          return prev.map(d => {
+            if (d.recurringGroupId === currentDebt.recurringGroupId) {
+              return {
+                ...d,
+                description: cleanTitle,
+                amount: parseFloat(amount)
+              };
+            }
+            return d;
+          });
+        }
+
+        const baseDate = parseISO(date);
         const updatedDebts = prev.map(d => d.id === editingDebtId ? {
           ...d,
-          description,
+          description: cleanTitle,
           amount: parseFloat(amount),
           dueDate: date,
-          recurrenceMonths: parseInt(debtRecurrence) || 1,
-          month: format(parseISO(date), 'yyyy-MM')
+          recurrenceMonths: monthsCount,
+          month: format(baseDate, 'yyyy-MM')
         } : d);
 
-        const monthsCount = parseInt(debtRecurrence) || 1;
         if (monthsCount > 1) {
-          const baseDate = parseISO(date);
           const recurringGroupId = `rec-${Date.now()}`;
           const additionalDebts: Debt[] = [];
           for (let i = 1; i < monthsCount; i++) {
-            const d = new Date(baseDate);
-            d.setMonth(d.getMonth() + i);
+            const d = addMonths(baseDate, i);
             
             const debt: Debt = {
               id: crypto.randomUUID(),
-              description: `${description} (${i + 1}/${monthsCount})`,
+              description: cleanTitle,
               amount: parseFloat(amount),
               dueDate: format(d, 'yyyy-MM-dd'),
               recurrenceMonths: monthsCount,
@@ -1402,12 +1454,11 @@ export default function App() {
       const newDebts: Debt[] = [];
 
       for (let i = 0; i < monthsCount; i++) {
-        const d = new Date(baseDate);
-        d.setMonth(d.getMonth() + i);
+        const d = addMonths(baseDate, i);
         
         const debt: Debt = {
           id: crypto.randomUUID(),
-          description: monthsCount > 1 ? `${description} (${i + 1}/${monthsCount})` : description,
+          description: cleanTitle,
           amount: parseFloat(amount),
           dueDate: format(d, 'yyyy-MM-dd'),
           recurrenceMonths: monthsCount,
@@ -1451,21 +1502,15 @@ export default function App() {
       }
     } else {
       const match = targetDebt.description.match(/^(.*?)\s*\((\d+)\/(\d+)\)$/);
-      if (match) {
-        const baseTitle = match[1].trim();
-        const currentIdx = parseInt(match[2], 10);
-        
-        const matchingSeries = debts.filter(d => {
-          const m = d.description.match(/^(.*?)\s*\((\d+)\/(\d+)\)$/);
-          if (m && m[1].trim() === baseTitle) {
-            const idx = parseInt(m[2], 10);
-            return idx >= currentIdx;
-          }
-          return false;
-        });
-        if (matchingSeries.length > 0) {
-          matchingIds = matchingSeries.map(d => d.id);
-        }
+      const baseTitle = match ? match[1].trim() : targetDebt.description.trim();
+
+      const matchingSeries = debts.filter(d => {
+        const cleanDesc = d.description.replace(/\s*\(\d+\/\d+\)$/, '').trim();
+        return cleanDesc === baseTitle && d.dueDate >= targetDebt.dueDate;
+      });
+
+      if (matchingSeries.length > 1) {
+        matchingIds = matchingSeries.map(d => d.id);
       }
     }
 
@@ -1501,7 +1546,8 @@ export default function App() {
 
   const startEditDebt = (d: Debt) => {
     setEditingDebtId(d.id);
-    setDescription(d.description);
+    const cleanTitle = d.description.replace(/\s*\(\d+\/\d+\)$/, '').trim();
+    setDescription(cleanTitle);
     setAmount(d.amount.toString());
     setDate(d.dueDate);
     setDebtRecurrence(d.recurrenceMonths?.toString() || '1');
@@ -1510,6 +1556,7 @@ export default function App() {
 
   const deleteTransaction = (id: string) => {
     setTransactions(prev => prev.filter(t => t.id !== id));
+    setCardInvoicePayments(prev => prev.filter(p => p.transactionId !== id));
   };
 
   const toggleTransactionReturned = (id: string) => {
@@ -1599,11 +1646,13 @@ export default function App() {
       }
     }
 
+    const activeTxId = editingId || crypto.randomUUID();
+
     if (editingId) {
       setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...transactionData } : t));
     } else {
       const newTransaction: Transaction = {
-        id: crypto.randomUUID(),
+        id: activeTxId,
         type: modalType,
         ...transactionData
       } as Transaction;
@@ -1622,7 +1671,32 @@ export default function App() {
     }
 
     if (selectedDebtId) {
-      setDebts(prev => prev.map(d => d.id === selectedDebtId ? { ...d, isPaid: true, paidDate: date } : d));
+      const targetDebt = allDebts.find(d => d.id === selectedDebtId);
+      if (targetDebt) {
+        if (targetDebt.isCardInvoice && targetDebt.cardId && targetDebt.month) {
+          const payId = `pay-${Date.now()}`;
+          const paidAmountNum = parseFloat(amount) || targetDebt.amount;
+          const newPayment: CardInvoicePayment = {
+            id: payId,
+            cardId: targetDebt.cardId,
+            month: targetDebt.month,
+            paidAmount: paidAmountNum,
+            paidDate: date,
+            transactionId: activeTxId
+          };
+          setCardInvoicePayments(prev => [...prev.filter(p => !(p.cardId === targetDebt.cardId && p.month === targetDebt.month)), newPayment]);
+
+          // Also give baixa to any manual debt created for this card/month if any exists
+          setDebts(prev => prev.map(d => {
+            if (d.month === targetDebt.month && (d.cardId === targetDebt.cardId || d.description.toLowerCase().includes(targetDebt.description.toLowerCase()))) {
+              return { ...d, isPaid: true, paidDate: date, amount: paidAmountNum };
+            }
+            return d;
+          }));
+        } else {
+          setDebts(prev => prev.map(d => d.id === selectedDebtId ? { ...d, isPaid: true, paidDate: date } : d));
+        }
+      }
       setSelectedDebtId(null);
     }
 
@@ -4429,7 +4503,14 @@ export default function App() {
                             <div>
                               <span>Fecha dia <strong className="font-bold">{card.closingDay}</strong></span>
                               <span className="mx-1.5">•</span>
-                              <span>Vence dia <strong className="font-bold">{card.dueDay}</strong></span>
+                              {(() => {
+                                const adjustedDueDate = getAdjustedCardDueDate(card.dueDay || 5, cardInvoiceMonthFilter);
+                                const parsedDue = parseISO(adjustedDueDate);
+                                const formattedDay = format(parsedDue, "dd/MM");
+                                return (
+                                  <span>Vence dia <strong className="font-bold">{card.dueDay}</strong> <span className="text-[10px] opacity-80">({formattedDay})</span></span>
+                                );
+                              })()}
                             </div>
                             <button
                               onClick={(e) => {
@@ -4509,7 +4590,26 @@ export default function App() {
                               <div className={cn("w-3 h-3 rounded-full bg-gradient-to-br", card.color)} />
                               <div>
                                 <h4 className="font-bold text-slate-800 text-base">{card.name}</h4>
-                                <span className="text-xs text-slate-400">Fatura de {summary.targetMonth} • Vencimento: dia {card.dueDay}</span>
+                                {(() => {
+                                  const adjustedDueDate = getAdjustedCardDueDate(card.dueDay || 5, summary.targetMonth);
+                                  const parsedDue = parseISO(adjustedDueDate);
+                                  const formattedDate = format(parsedDue, "dd/MM/yyyy");
+                                  const dayOfWeek = format(parsedDue, "EEEE", { locale: ptBR });
+                                  const isShifted = card.dueDay !== parsedDue.getDate();
+
+                                  return (
+                                    <span className="text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                      <span>Fatura de {summary.targetMonth}</span>
+                                      <span>•</span>
+                                      <span>Vencimento: <strong className="text-slate-700 font-bold">{formattedDate} ({dayOfWeek})</strong></span>
+                                      {isShifted && (
+                                        <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-md">
+                                          Ajustado (dia útil/proporcional)
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             </div>
 
@@ -5085,25 +5185,35 @@ export default function App() {
 
                     {modalType === 'expense' && category === 'Fixa' && (
                       <div className="space-y-1">
-                        <label className="text-sm font-semibold text-slate-600">Vincular Dívida Pendente</label>
+                        <label className="text-sm font-semibold text-slate-600">Vincular Dívida / Fatura Pendente</label>
                         <select
                           value={selectedDebtId || ''}
                           onChange={(e) => {
                             const debtId = e.target.value;
                             setSelectedDebtId(debtId);
-                            const debt = debts.find(d => d.id === debtId);
+                            const debt = allDebts.find(d => d.id === debtId);
                             if (debt) {
                               setDescription(debt.description);
                               setAmount(debt.amount.toString());
                             }
                           }}
-                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white"
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all bg-white font-medium text-slate-800"
                         >
-                          <option value="">Nenhuma dívida selecionada</option>
-                          {debts.filter(d => !d.isPaid && d.month === format(parseISO(date), 'yyyy-MM')).map(d => (
-                            <option key={d.id} value={d.id}>{d.description} - {formatCurrency(d.amount)}</option>
-                          ))}
+                          <option value="">Nenhuma dívida ou fatura selecionada</option>
+                          {(() => {
+                            const targetM = date ? format(parseISO(date), 'yyyy-MM') : format(new Date(), 'yyyy-MM');
+                            const pendingDebts = allDebts.filter(d => !d.isPaid && d.month === targetM);
+                            
+                            return pendingDebts.map(d => (
+                              <option key={d.id} value={d.id}>
+                                {d.isCardInvoice ? `💳 ${d.description} (Fatura de Cartão)` : `📌 ${d.description}`} - {formatCurrency(d.amount)}
+                              </option>
+                            ));
+                          })()}
                         </select>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          * Ao vincular, a dívida ou fatura do cartão será baixada e marcada como PAGA no mês selecionado.
+                        </p>
                       </div>
                     )}
 
@@ -5478,8 +5588,14 @@ export default function App() {
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-sm font-semibold text-slate-600">Quantidade de Meses (Recorrência)</label>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-semibold text-slate-600">Recorrência Mensal</label>
+                    <span className="text-xs text-indigo-600 font-bold">
+                      {parseInt(debtRecurrence) > 1 ? `${debtRecurrence} meses` : 'Mês único'}
+                    </span>
+                  </div>
+
                   <input 
                     type="number" 
                     inputMode="numeric"
@@ -5487,13 +5603,47 @@ export default function App() {
                     required
                     value={debtRecurrence}
                     onChange={(e) => setDebtRecurrence(e.target.value)}
-                    placeholder="Ex: 12"
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    placeholder="Ex: 5"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-semibold"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    {editingDebtId 
-                      ? "* Se aumentar a recorrência, novas parcelas serão geradas a partir desta data."
-                      : "* O sistema gerará uma parcela para cada mês, começando pela data de vencimento selecionada."}
+
+                  {/* Preset Buttons */}
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setDebtRecurrence('1')}
+                      className={cn(
+                        "py-2 px-3 text-xs font-bold rounded-xl border transition-all text-center",
+                        debtRecurrence === '1' 
+                          ? "bg-slate-800 border-slate-800 text-white shadow-sm" 
+                          : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                      )}
+                    >
+                      Apenas 1 Mês
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rem = getRemainingMonthsInYear(date);
+                        setDebtRecurrence(rem.toString());
+                      }}
+                      className={cn(
+                        "py-2 px-3 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1 text-center",
+                        debtRecurrence === getRemainingMonthsInYear(date).toString() && parseInt(debtRecurrence) > 1
+                          ? "bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-100" 
+                          : "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100"
+                      )}
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>Até Dezembro ({getRemainingMonthsInYear(date)}x)</span>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    {parseInt(debtRecurrence) > 1 
+                      ? `* Lançamento mensal com o nome "${description || 'Internet'}" sem sufixo de parcelas (1/X) em todos os ${debtRecurrence} meses subsequentes.`
+                      : '* Lançamento único para o mês da data selecionada.'}
                   </p>
                 </div>
 
