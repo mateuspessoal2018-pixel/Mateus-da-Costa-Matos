@@ -649,6 +649,9 @@ export default function App() {
     const payment = cardInvoicePayments.find(p => p.cardId === card.id && p.month === targetMonth);
     const isPaid = !!payment;
 
+    // Organizar as compras/itens por data, da mais recente para a mais antiga (descendente)
+    items.sort((a, b) => b.date.localeCompare(a.date));
+
     return {
       card,
       targetMonth,
@@ -664,20 +667,22 @@ export default function App() {
   // Card Available Limit Calculation (Total Limit minus total unpaid purchases across invoices)
   const getCardAvailableLimit = (card: CreditCard) => {
     const purchasesForCard = cardPurchases.filter(p => p.cardId === card.id);
-    const paidMonths = new Set(
-      cardInvoicePayments
-        .filter(pay => pay.cardId === card.id)
-        .map(pay => pay.month)
-    );
+    const paymentsForCard = cardInvoicePayments.filter(pay => pay.cardId === card.id);
 
-    let usedLimit = 0;
+    // Map of month -> total paid amount
+    const paidAmountByMonth: Record<string, number> = {};
+    paymentsForCard.forEach(pay => {
+      paidAmountByMonth[pay.month] = (paidAmountByMonth[pay.month] || 0) + (pay.paidAmount || 0);
+    });
+
+    const invoiceTotalByMonth: Record<string, number> = {};
 
     purchasesForCard.forEach(p => {
       if (p.isRecurring) {
         const firstInvMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, 0);
         const currentMonth = format(new Date(), 'yyyy-MM');
-        if (currentMonth >= firstInvMonth && !paidMonths.has(currentMonth)) {
-          usedLimit += p.amount;
+        if (currentMonth >= firstInvMonth) {
+          invoiceTotalByMonth[currentMonth] = (invoiceTotalByMonth[currentMonth] || 0) + p.amount;
         }
       } else {
         const count = p.installmentsCount || 1;
@@ -685,11 +690,19 @@ export default function App() {
 
         for (let i = 0; i < count; i++) {
           const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, i);
-          if (!paidMonths.has(invMonth)) {
-            usedLimit += installmentAmount;
+          if (invMonth) {
+            invoiceTotalByMonth[invMonth] = (invoiceTotalByMonth[invMonth] || 0) + installmentAmount;
           }
         }
       }
+    });
+
+    let usedLimit = 0;
+    Object.keys(invoiceTotalByMonth).forEach(month => {
+      const monthTotal = invoiceTotalByMonth[month];
+      const monthPaid = paidAmountByMonth[month] || 0;
+      const unpaid = Math.max(0, monthTotal - monthPaid);
+      usedLimit += unpaid;
     });
 
     return Math.max(0, card.limit - usedLimit);
@@ -4487,17 +4500,47 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="space-y-4">
-                          <div>
-                            <div className="flex justify-between text-xs text-white/80 mb-1">
-                              <span>Fatura {cardInvoiceMonthFilter}:</span>
-                              <span className="font-bold">{formatCurrency(cardSummary.totalAmount)}</span>
-                            </div>
-                            <div className="flex justify-between text-xs text-white/80">
-                              <span>Limite Disponível:</span>
-                              <span className="font-bold">{formatCurrency(getCardAvailableLimit(card))}</span>
-                            </div>
-                          </div>
+                        <div className="space-y-3">
+                          {(() => {
+                            const avail = getCardAvailableLimit(card);
+                            const used = Math.max(0, card.limit - avail);
+                            const percentUsed = card.limit > 0 ? Math.min(100, Math.round((used / card.limit) * 100)) : 0;
+
+                            return (
+                              <>
+                                <div className="grid grid-cols-2 gap-2 text-xs text-white/90">
+                                  <div>
+                                    <span className="text-[10px] text-white/70 block uppercase tracking-wider">Limite Total</span>
+                                    <span className="font-bold">{formatCurrency(card.limit)}</span>
+                                  </div>
+                                  <div className="text-right">
+                                    <span className="text-[10px] text-white/70 block uppercase tracking-wider">Fatura {cardInvoiceMonthFilter}</span>
+                                    <span className="font-bold">{formatCurrency(cardSummary.totalAmount)}</span>
+                                  </div>
+                                </div>
+
+                                <div className="bg-black/20 rounded-xl p-3 backdrop-blur-sm space-y-1.5 border border-white/10">
+                                  <div className="flex justify-between text-xs text-white">
+                                    <span className="text-white/80 font-medium">Limite Disponível:</span>
+                                    <span className="font-black text-emerald-300">{formatCurrency(avail)}</span>
+                                  </div>
+                                  <div className="w-full bg-white/20 h-1.5 rounded-full overflow-hidden">
+                                    <div 
+                                      className={cn(
+                                        "h-full transition-all duration-500", 
+                                        percentUsed > 90 ? "bg-rose-400" : percentUsed > 70 ? "bg-amber-400" : "bg-emerald-400"
+                                      )} 
+                                      style={{ width: `${percentUsed}%` }} 
+                                    />
+                                  </div>
+                                  <div className="flex justify-between text-[10px] text-white/70">
+                                    <span>Utilizado: {formatCurrency(used)} ({percentUsed}%)</span>
+                                    <span className="text-emerald-200">Livre: {formatCurrency(avail)}</span>
+                                  </div>
+                                </div>
+                              </>
+                            );
+                          })()}
 
                           <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-white/90 font-medium">
                             <div>
@@ -6307,6 +6350,16 @@ export default function App() {
                     />
                   </div>
                   <p className="text-[11px] text-slate-400">Você pode alterar o valor a ser pago (ex: pagamento parcial ou customizado).</p>
+                </div>
+
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-100 text-xs text-emerald-800 flex items-start gap-2">
+                  <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Restituição de Limite</p>
+                    <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed">
+                      Ao efetuar este pagamento de <strong>{formatCurrency(parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount)}</strong>, o valor será devolvido automaticamente para o limite disponível do cartão <strong>{payInvoiceCard.name}</strong>.
+                    </p>
+                  </div>
                 </div>
 
                 <button 
