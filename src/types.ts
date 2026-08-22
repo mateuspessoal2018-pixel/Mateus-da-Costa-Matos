@@ -24,6 +24,7 @@ export interface CardPurchase {
   thirdPartyName?: string;
   isThirdPartyPaid?: boolean;
   thirdPartyPaidDate?: string;
+  thirdPartyPaidMonths?: string[]; // List of specific invoice months (YYYY-MM) paid by third party
 }
 
 export interface CardInvoicePayment {

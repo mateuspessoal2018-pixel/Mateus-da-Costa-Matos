@@ -601,6 +601,11 @@ export default function App() {
           } else {
             thirdPartyTotalAmount += p.amount;
           }
+
+          const isItemThirdPartyPaid = p.thirdPartyPaidMonths 
+            ? p.thirdPartyPaidMonths.includes(targetMonth)
+            : !!p.isThirdPartyPaid;
+
           items.push({
             purchaseId: p.id,
             description: p.description,
@@ -612,8 +617,8 @@ export default function App() {
             isRecurring: true,
             isThirdParty: p.isThirdParty,
             thirdPartyName: p.thirdPartyName,
-            isThirdPartyPaid: p.isThirdPartyPaid,
-            thirdPartyPaidDate: p.thirdPartyPaidDate
+            isThirdPartyPaid: isItemThirdPartyPaid,
+            thirdPartyPaidDate: isItemThirdPartyPaid ? (p.thirdPartyPaidDate || format(new Date(), 'yyyy-MM-dd')) : undefined
           });
         }
       } else {
@@ -628,6 +633,11 @@ export default function App() {
             } else {
               thirdPartyTotalAmount += installmentAmount;
             }
+
+            const isItemThirdPartyPaid = p.thirdPartyPaidMonths 
+              ? p.thirdPartyPaidMonths.includes(targetMonth)
+              : (count === 1 ? !!p.isThirdPartyPaid : false);
+
             items.push({
               purchaseId: p.id,
               description: p.description,
@@ -638,8 +648,8 @@ export default function App() {
               amount: installmentAmount,
               isThirdParty: p.isThirdParty,
               thirdPartyName: p.thirdPartyName,
-              isThirdPartyPaid: p.isThirdPartyPaid,
-              thirdPartyPaidDate: p.thirdPartyPaidDate
+              isThirdPartyPaid: isItemThirdPartyPaid,
+              thirdPartyPaidDate: isItemThirdPartyPaid ? (p.thirdPartyPaidDate || format(new Date(), 'yyyy-MM-dd')) : undefined
             });
           }
         }
@@ -675,14 +685,38 @@ export default function App() {
       paidAmountByMonth[pay.month] = (paidAmountByMonth[pay.month] || 0) + (pay.paidAmount || 0);
     });
 
-    const invoiceTotalByMonth: Record<string, number> = {};
+    interface MonthBreakdown {
+      userPurchases: number;
+      thirdPartyPurchases: number;
+      thirdPartyPaid: number;
+    }
+
+    const monthBreakdowns: Record<string, MonthBreakdown> = {};
+
+    const getOrInitMonth = (m: string): MonthBreakdown => {
+      if (!monthBreakdowns[m]) {
+        monthBreakdowns[m] = { userPurchases: 0, thirdPartyPurchases: 0, thirdPartyPaid: 0 };
+      }
+      return monthBreakdowns[m];
+    };
 
     purchasesForCard.forEach(p => {
       if (p.isRecurring) {
         const firstInvMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, 0);
         const currentMonth = format(new Date(), 'yyyy-MM');
         if (currentMonth >= firstInvMonth) {
-          invoiceTotalByMonth[currentMonth] = (invoiceTotalByMonth[currentMonth] || 0) + p.amount;
+          const entry = getOrInitMonth(currentMonth);
+          if (p.isThirdParty) {
+            entry.thirdPartyPurchases += p.amount;
+            const isPaidThisMonth = p.thirdPartyPaidMonths 
+              ? p.thirdPartyPaidMonths.includes(currentMonth) 
+              : !!p.isThirdPartyPaid;
+            if (isPaidThisMonth) {
+              entry.thirdPartyPaid += p.amount;
+            }
+          } else {
+            entry.userPurchases += p.amount;
+          }
         }
       } else {
         const count = p.installmentsCount || 1;
@@ -691,18 +725,41 @@ export default function App() {
         for (let i = 0; i < count; i++) {
           const invMonth = getInvoiceMonthForPurchase(p.date, card.closingDay, card.dueDay, i);
           if (invMonth) {
-            invoiceTotalByMonth[invMonth] = (invoiceTotalByMonth[invMonth] || 0) + installmentAmount;
+            const entry = getOrInitMonth(invMonth);
+            if (p.isThirdParty) {
+              entry.thirdPartyPurchases += installmentAmount;
+              const isPaidThisMonth = p.thirdPartyPaidMonths 
+                ? p.thirdPartyPaidMonths.includes(invMonth) 
+                : (count === 1 ? !!p.isThirdPartyPaid : false);
+              if (isPaidThisMonth) {
+                entry.thirdPartyPaid += installmentAmount;
+              }
+            } else {
+              entry.userPurchases += installmentAmount;
+            }
           }
         }
       }
     });
 
     let usedLimit = 0;
-    Object.keys(invoiceTotalByMonth).forEach(month => {
-      const monthTotal = invoiceTotalByMonth[month];
+
+    Object.keys(monthBreakdowns).forEach(month => {
+      const { userPurchases, thirdPartyPurchases, thirdPartyPaid } = monthBreakdowns[month];
       const monthPaid = paidAmountByMonth[month] || 0;
-      const unpaid = Math.max(0, monthTotal - monthPaid);
-      usedLimit += unpaid;
+
+      // When the full invoice for the month is paid by the user:
+      // Both user's purchases and third-party purchases for that month are fully restored to the limit!
+      const isFullInvoicePaid = (userPurchases > 0 && monthPaid >= userPurchases) || 
+                               (userPurchases === 0 && (monthPaid >= thirdPartyPurchases || thirdPartyPaid >= thirdPartyPurchases));
+
+      if (isFullInvoicePaid) {
+        usedLimit += 0;
+      } else {
+        const userUnpaid = Math.max(0, userPurchases - monthPaid);
+        const thirdPartyUnpaid = Math.max(0, thirdPartyPurchases - thirdPartyPaid);
+        usedLimit += (userUnpaid + thirdPartyUnpaid);
+      }
     });
 
     return Math.max(0, card.limit - usedLimit);
@@ -876,14 +933,39 @@ export default function App() {
     setIsCardPurchaseModalOpen(true);
   };
 
-  const handleToggleThirdPartyPaid = (purchaseId: string) => {
+  const handleToggleThirdPartyPaid = (purchaseId: string, targetMonth?: string, installmentNumber?: number) => {
     setCardPurchases(prev => prev.map(p => {
       if (p.id === purchaseId) {
-        const nextPaid = !p.isThirdPartyPaid;
+        const card = creditCards.find(c => c.id === p.cardId);
+        const closingDay = card?.closingDay || 25;
+        const dueDay = card?.dueDay || 5;
+
+        const effectiveMonth = targetMonth || (installmentNumber !== undefined
+          ? getInvoiceMonthForPurchase(p.date, closingDay, dueDay, installmentNumber - 1)
+          : getInvoiceMonthForPurchase(p.date, closingDay, dueDay, 0));
+
+        const currentMonths = new Set(
+          p.thirdPartyPaidMonths 
+            ? p.thirdPartyPaidMonths 
+            : (p.isThirdPartyPaid && (p.installmentsCount === 1 || p.isRecurring) ? [effectiveMonth] : [])
+        );
+
+        const isCurrentlyPaid = currentMonths.has(effectiveMonth);
+        if (isCurrentlyPaid) {
+          currentMonths.delete(effectiveMonth);
+        } else {
+          currentMonths.add(effectiveMonth);
+        }
+
+        const updatedArray = Array.from(currentMonths);
+        const totalCount = p.isRecurring ? 999 : (p.installmentsCount || 1);
+        const isAllPaid = !p.isRecurring && updatedArray.length >= totalCount;
+
         return {
           ...p,
-          isThirdPartyPaid: nextPaid,
-          thirdPartyPaidDate: nextPaid ? format(new Date(), 'yyyy-MM-dd') : undefined
+          thirdPartyPaidMonths: updatedArray,
+          isThirdPartyPaid: isAllPaid,
+          thirdPartyPaidDate: !isCurrentlyPaid ? format(new Date(), 'yyyy-MM-dd') : p.thirdPartyPaidDate
         };
       }
       return p;
@@ -4736,18 +4818,18 @@ export default function App() {
                                               Pago
                                             </span>
                                             <button
-                                              onClick={() => handleToggleThirdPartyPaid(item.purchaseId)}
+                                              onClick={() => handleToggleThirdPartyPaid(item.purchaseId, summary.targetMonth, item.installmentNumber)}
                                               className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
-                                              title="Desmarcar como Pago"
+                                              title="Desmarcar parcela como paga"
                                             >
                                               <RefreshCw className="w-3.5 h-3.5" />
                                             </button>
                                           </div>
                                         ) : (
                                           <button
-                                            onClick={() => handleToggleThirdPartyPaid(item.purchaseId)}
+                                            onClick={() => handleToggleThirdPartyPaid(item.purchaseId, summary.targetMonth, item.installmentNumber)}
                                             className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-[11px] rounded-xl transition-all shadow-sm flex items-center gap-1"
-                                            title="Marcar que o terceiro pagou esta compra"
+                                            title="Marcar que o terceiro pagou esta parcela desta fatura"
                                           >
                                             <Check className="w-3.5 h-3.5" />
                                             <span>Marcar Pago</span>
@@ -4781,17 +4863,35 @@ export default function App() {
                             </div>
                           )}
 
-                          <div className="flex flex-wrap justify-between items-center pt-1 text-xs text-slate-500 font-medium gap-2">
-                            <span>Total de {summary.items.length} item(ns)</span>
-                            <div className="flex items-center gap-3">
-                              {summary.thirdPartyTotalAmount > 0 && (
-                                <span className="text-amber-800 font-semibold bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl text-[11px]">
-                                  Terceiros: <strong>{formatCurrency(summary.thirdPartyTotalAmount)}</strong> (fora da fatura)
+                          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+                            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                              <div className="flex items-center gap-2 text-slate-500 font-medium">
+                                <span className="bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg font-bold">
+                                  {summary.items.length} {summary.items.length === 1 ? 'item lançado' : 'itens lançados'}
                                 </span>
-                              )}
-                              <span className="font-bold text-slate-800">
-                                Subtotal Fatura: <span className="text-indigo-600 font-black">{formatCurrency(summary.totalAmount)}</span>
-                              </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                                <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 rounded-xl border border-slate-200/70 text-slate-700">
+                                  <span className="font-medium text-slate-500">Subtotal Fatura:</span>
+                                  <span className="font-bold text-slate-800">{formatCurrency(summary.totalAmount)}</span>
+                                </div>
+
+                                {summary.thirdPartyTotalAmount > 0 && (
+                                  <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 rounded-xl border border-amber-200/80 text-amber-900">
+                                    <Users className="w-3.5 h-3.5 text-amber-600" />
+                                    <span className="font-medium text-amber-700">Terceiros:</span>
+                                    <span className="font-bold">{formatCurrency(summary.thirdPartyTotalAmount)}</span>
+                                  </div>
+                                )}
+
+                                <div className="flex items-center gap-2 px-3.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-xl text-indigo-950">
+                                  <span className="font-bold text-indigo-700">Total (Fatura + Terceiros):</span>
+                                  <span className="font-black text-indigo-700 text-sm">
+                                    {formatCurrency(summary.totalAmount + summary.thirdPartyTotalAmount)}
+                                  </span>
+                                </div>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -6357,7 +6457,7 @@ export default function App() {
                   <div>
                     <p className="font-bold">Restituição de Limite</p>
                     <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed">
-                      Ao efetuar este pagamento de <strong>{formatCurrency(parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount)}</strong>, o valor será devolvido automaticamente para o limite disponível do cartão <strong>{payInvoiceCard.name}</strong>.
+                      Ao efetuar este pagamento de <strong>{formatCurrency(parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount)}</strong>, o valor será devolvido automaticamente para o limite disponível do cartão <strong>{payInvoiceCard.name}</strong>. Ao quitar o total da fatura, o limite referente a compras de terceiros deste mês também é liberado por completo.
                     </p>
                   </div>
                 </div>
