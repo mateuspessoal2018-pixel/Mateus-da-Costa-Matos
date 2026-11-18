@@ -38,6 +38,8 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   Info
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -60,6 +62,7 @@ import {
   Area
 } from 'recharts';
 import type { Transaction, TransactionType, Debt, CreditCard, CardPurchase, CardInvoicePayment } from './types';
+import { loadState, saveState, requestPersistentStorage, type FinancasState } from './storage';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -122,20 +125,10 @@ class ErrorBoundary extends Component<any, any> {
     return self.props.children;
   }
 }
-
 export default function App() {
-  const [transactions, setTransactions] = useState<Transaction[]>(() => {
-    const saved = localStorage.getItem('app_transactions');
-    return saved ? JSON.parse(saved) : [];
-  });
-  const [initialBalance, setInitialBalance] = useState(() => {
-    const saved = localStorage.getItem('app_initial_balance');
-    return saved ? Number(saved) : 0;
-  });
-  const [initialLoanBalance, setInitialLoanBalance] = useState(() => {
-    const saved = localStorage.getItem('app_initial_loan_balance');
-    return saved ? Number(saved) : 0;
-  });
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [initialBalance, setInitialBalance] = useState(0);
+  const [initialLoanBalance, setInitialLoanBalance] = useState(0);
   const [isInitialBalanceModalOpen, setIsInitialBalanceModalOpen] = useState(false);
   const [isInitialLoanBalanceModalOpen, setIsInitialLoanBalanceModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -143,10 +136,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<'dashboard' | 'history' | 'reports' | 'loanControl' | 'dailyBalance' | 'debts' | 'coop' | 'investments' | 'calculator' | 'cards'>('dashboard');
   const [investmentYearFilter, setInvestmentYearFilter] = useState(format(new Date(), 'yyyy'));
   const [investmentMonthFilter, setInvestmentMonthFilter] = useState('all');
-  const [debts, setDebts] = useState<Debt[]>(() => {
-    const saved = localStorage.getItem('app_debts');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [debts, setDebts] = useState<Debt[]>([]);
   const [isDebtModalOpen, setIsDebtModalOpen] = useState(false);
   const [debtRecurrence, setDebtRecurrence] = useState('1');
   const [selectedDebtId, setSelectedDebtId] = useState<string | null>(null);
@@ -156,41 +146,17 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDebtId, setEditingDebtId] = useState<string | null>(null);
   const [selectedDailyDate, setSelectedDailyDate] = useState(format(new Date(), 'yyyy-MM-dd'));
-  const [coopInitialBalance, setCoopInitialBalance] = useState(() => {
-    const saved = localStorage.getItem('app_coop_initial_balance');
-    return saved ? Number(saved) : 0;
-  });
+  const [coopInitialBalance, setCoopInitialBalance] = useState(0);
   const [coopMonthFilter, setCoopMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [isCoopInitialBalanceModalOpen, setIsCoopInitialBalanceModalOpen] = useState(false);
   const [isCoopHistoryModalOpen, setIsCoopHistoryModalOpen] = useState(false);
+  const [expandedLoanGroupId, setExpandedLoanGroupId] = useState<string | null>(null);
 
   // Credit Cards state
-  const [creditCards, setCreditCards] = useState<CreditCard[]>(() => {
-    const saved = localStorage.getItem('app_credit_cards');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) { return []; }
-    }
-    return [
-      { id: 'card-1', name: 'Nubank', limit: 4000, closingDay: 25, dueDay: 5, color: 'from-purple-600 to-indigo-700', lastDigits: '4321' },
-      { id: 'card-2', name: 'Itaú', limit: 6000, closingDay: 15, dueDay: 25, color: 'from-orange-500 to-amber-600', lastDigits: '8890' }
-    ];
-  });
-
-  const [cardPurchases, setCardPurchases] = useState<CardPurchase[]>(() => {
-    const saved = localStorage.getItem('app_card_purchases');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) { return []; }
-    }
-    return [];
-  });
-
-  const [cardInvoicePayments, setCardInvoicePayments] = useState<CardInvoicePayment[]>(() => {
-    const saved = localStorage.getItem('app_card_invoice_payments');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) { return []; }
-    }
-    return [];
-  });
+  const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
+  const [cardPurchases, setCardPurchases] = useState<CardPurchase[]>([]);
+  const [cardInvoicePayments, setCardInvoicePayments] = useState<CardInvoicePayment[]>([]);
+  const [isStateLoaded, setIsStateLoaded] = useState(false);
 
   // Credit Card Modals & Form states
   const [isCardModalOpen, setIsCardModalOpen] = useState(false);
@@ -340,6 +306,14 @@ export default function App() {
     }
   };
 
+  const isOtherEarning = (t: Transaction) => {
+    const cat = (t.category || '').trim().toLowerCase();
+    return t.type === 'earning' && (cat === 'outros' || cat === 'outros recebimentos');
+  };
+
+  const sanitizeRestoredTransactions = (list: Transaction[]): Transaction[] =>
+    list.map((t) => (isOtherEarning(t) ? { ...t, description: '' } : t));
+
   const parseBackupText = (text: string) => {
     try {
       const parsed = JSON.parse(text);
@@ -369,7 +343,7 @@ export default function App() {
       }
 
       setPendingBackupData({
-        transactions: newTransactions,
+        transactions: sanitizeRestoredTransactions(newTransactions),
         debts: newDebts,
         initialBalance: newInitBal,
         initialLoanBalance: newInitLoanBal,
@@ -407,8 +381,10 @@ export default function App() {
   const applyRestore = (mode: 'replace' | 'merge') => {
     if (!pendingBackupData) return;
 
+    const restoredTransactions = sanitizeRestoredTransactions(pendingBackupData.transactions);
+
     if (mode === 'replace') {
-      setTransactions(pendingBackupData.transactions);
+      setTransactions(restoredTransactions);
       setDebts(pendingBackupData.debts);
       setInitialBalance(pendingBackupData.initialBalance);
       setInitialLoanBalance(pendingBackupData.initialLoanBalance);
@@ -424,12 +400,12 @@ export default function App() {
     } else {
       // Merge
       const existingTxIds = new Set(transactions.map(t => t.id));
-      const newTxs = pendingBackupData.transactions.filter(t => !existingTxIds.has(t.id));
+      const newTxs = restoredTransactions.filter(t => !existingTxIds.has(t.id));
       
       const existingDebtIds = new Set(debts.map(d => d.id));
       const newDebtsList = pendingBackupData.debts.filter(d => !existingDebtIds.has(d.id));
 
-      setTransactions([...transactions, ...newTxs]);
+      setTransactions([...transactions, ...newTxs].sort((a, b) => b.date.localeCompare(a.date)));
       setDebts([...debts, ...newDebtsList]);
       if (pendingBackupData.initialBalance) setInitialBalance(pendingBackupData.initialBalance);
       if (pendingBackupData.initialLoanBalance) setInitialLoanBalance(pendingBackupData.initialLoanBalance);
@@ -458,17 +434,49 @@ export default function App() {
     setShowPasteArea(false);
   };
 
-  // Save to localStorage
-  React.useEffect(() => {
-    localStorage.setItem('app_transactions', JSON.stringify(transactions));
-    localStorage.setItem('app_debts', JSON.stringify(debts));
-    localStorage.setItem('app_initial_balance', initialBalance.toString());
-    localStorage.setItem('app_initial_loan_balance', initialLoanBalance.toString());
-    localStorage.setItem('app_coop_initial_balance', coopInitialBalance.toString());
-    localStorage.setItem('app_credit_cards', JSON.stringify(creditCards));
-    localStorage.setItem('app_card_purchases', JSON.stringify(cardPurchases));
-    localStorage.setItem('app_card_invoice_payments', JSON.stringify(cardInvoicePayments));
-  }, [transactions, debts, initialBalance, initialLoanBalance, coopInitialBalance, creditCards, cardPurchases, cardInvoicePayments]);
+// Carrega o estado salvo (IndexedDB, migrando do localStorage se precisar)
+// uma única vez, quando o app abre.
+React.useEffect(() => {
+  let cancelled = false;
+
+  loadState().then((state) => {
+    if (cancelled) return;
+    setTransactions(state.transactions);
+    setDebts(state.debts);
+    setInitialBalance(state.initialBalance);
+    setInitialLoanBalance(state.initialLoanBalance);
+    setCoopInitialBalance(state.coopInitialBalance);
+    setCreditCards(state.creditCards);
+    setCardPurchases(state.cardPurchases);
+    setCardInvoicePayments(state.cardInvoicePayments);
+    setIsStateLoaded(true);
+  });
+
+  requestPersistentStorage();
+
+  return () => { cancelled = true; };
+}, []);
+
+// Salva no IndexedDB sempre que algo mudar, com um pequeno atraso
+// (debounce) para não gravar a cada tecla digitada.
+React.useEffect(() => {
+  if (!isStateLoaded) return; // evita sobrescrever antes de carregar
+
+  const timeoutId = setTimeout(() => {
+    saveState({
+      transactions,
+      debts,
+      initialBalance,
+      initialLoanBalance,
+      coopInitialBalance,
+      creditCards,
+      cardPurchases,
+      cardInvoicePayments,
+    });
+  }, 400);
+
+  return () => clearTimeout(timeoutId);
+}, [isStateLoaded, transactions, debts, initialBalance, initialLoanBalance, coopInitialBalance, creditCards, cardPurchases, cardInvoicePayments]);
 
   // Investment Classification Helpers
   const isInvestmentTx = (t: Transaction) => {
@@ -1071,7 +1079,7 @@ export default function App() {
       subCategory: 'Fatura de Cartão'
     };
 
-    setTransactions(prev => [newTransaction, ...prev]);
+    setTransactions(prev => insertTransactionSorted(prev, newTransaction));
 
     // Give baixa to matching manual debt or card invoice debt
     setDebts(prev => prev.map(d => {
@@ -1102,11 +1110,12 @@ export default function App() {
   const [reportSearch, setReportSearch] = useState('');
   
   // Filter state
+  const [filterSearch, setFilterSearch] = useState<string>('');
   const [filterType, setFilterType] = useState<TransactionType | 'all'>('all');
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterDate, setFilterDate] = useState<string>('');
-  const [filterMonth, setFilterMonth] = useState<string>('all');
-  const [filterYear, setFilterYear] = useState<string>('all');
+  const [historyPage, setHistoryPage] = useState(1);
+  const HISTORY_PAGE_SIZE = 50;
   
   // Calculator state
   const [calcPrincipal, setCalcPrincipal] = useState('');
@@ -1396,18 +1405,67 @@ export default function App() {
   }, [transactions, initialLoanBalance]);
 
   const filteredTransactions = useMemo(() => {
-    return transactions.filter(t => {
-      const tDate = parseISO(t.date);
-      
-      const matchType = filterType === 'all' || t.type === filterType;
-      const matchCategory = filterCategory === 'all' || t.category === filterCategory;
-      const matchDate = !filterDate || t.date === filterDate;
-      const matchMonth = filterMonth === 'all' || (tDate.getMonth() + 1).toString().padStart(2, '0') === filterMonth;
-      const matchYear = filterYear === 'all' || tDate.getFullYear().toString() === filterYear;
+    const searchTerm = filterSearch.trim().toLowerCase();
 
-      return matchType && matchCategory && matchDate && matchMonth && matchYear;
-    });
-  }, [transactions, filterType, filterCategory, filterDate, filterMonth, filterYear]);
+    return transactions
+      .filter(t => {
+        const matchSearch = !searchTerm ||
+          (t.description && t.description.toLowerCase().includes(searchTerm)) ||
+          (t.category && t.category.toLowerCase().includes(searchTerm)) ||
+          (t.subCategory && t.subCategory.toLowerCase().includes(searchTerm)) ||
+          (t.personName && t.personName.toLowerCase().includes(searchTerm));
+
+        const matchType = filterType === 'all' || t.type === filterType;
+        const matchCategory = filterCategory === 'all' || t.category === filterCategory;
+        const matchDate = !filterDate || t.date === filterDate;
+
+        return matchSearch && matchType && matchCategory && matchDate;
+      })
+      // Ordenado por data (mais recentes primeiro)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [transactions, filterSearch, filterType, filterCategory, filterDate]);
+
+  const filteredTransactionsSummary = useMemo(() => {
+    return filteredTransactions.reduce(
+      (acc, t) => {
+        const isIncome =
+          t.type === 'earning' ||
+          (t.type === 'loan' &&
+            (t.category === 'Recebimento' ||
+              t.category === 'Lucro Empréstimo' ||
+              t.category === 'Recebimento de Juros')) ||
+          (t.type === 'cooperative' && t.category === 'Entrada') ||
+          (t.type === 'temp_movement' &&
+            (t.category === 'Entrada Temporária' || t.category === 'Entrada')) ||
+          (t.type === 'investment' &&
+            (t.category === 'ResgateInvest' || t.category === 'Resgate'));
+
+        if (isIncome) {
+          acc.income += t.amount;
+          acc.net += t.amount;
+        } else {
+          acc.expense += t.amount;
+          acc.net -= t.amount;
+        }
+
+        return acc;
+      },
+      { income: 0, expense: 0, net: 0 }
+    );
+  }, [filteredTransactions]);
+
+  // Volta para a página 1 sempre que um filtro muda, para não ficar
+  // numa página vazia depois de filtrar.
+  React.useEffect(() => {
+    setHistoryPage(1);
+  }, [filterSearch, filterType, filterCategory, filterDate]);
+
+  const historyTotalPages = Math.max(1, Math.ceil(filteredTransactions.length / HISTORY_PAGE_SIZE));
+
+  const paginatedTransactions = useMemo(() => {
+    const start = (historyPage - 1) * HISTORY_PAGE_SIZE;
+    return filteredTransactions.slice(start, start + HISTORY_PAGE_SIZE);
+  }, [filteredTransactions, historyPage]);
 
   const calculateFinance = () => {
     const p = parseFloat(calcPrincipal);
@@ -1688,6 +1746,21 @@ export default function App() {
     setIsModalOpen(true);
   };
 
+  // Insere uma transação na lista já ordenada por data (mais recente
+  // primeiro), em vez de sempre no início. Assim, uma transação com
+  // data retroativa aparece junto das outras da mesma data, e não no
+  // topo do histórico por ter sido a última a ser criada.
+  const insertTransactionSorted = (list: Transaction[], tx: Transaction): Transaction[] => {
+    const result = [...list];
+    const index = result.findIndex(t => t.date.localeCompare(tx.date) <= 0);
+    if (index === -1) {
+      result.push(tx);
+    } else {
+      result.splice(index, 0, tx);
+    }
+    return result;
+  };
+
   const handleAddTransaction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalType || !amount) return;
@@ -1709,18 +1782,7 @@ export default function App() {
     }
 
     const transactionData: Partial<Transaction> = {
-      description: formattedDescription || (
-        modalType === 'loan' ? (
-          category === 'Recebimento' ? 'Recebimento' : 
-          category === 'Recebimento de Juros' ? 'Recebimento de Juros' : 
-          'Empréstimo'
-        ) :
-        modalType === 'earning' ? (category === 'Empréstimo' ? 'Lucro Empréstimo' : 'Ganho') : 
-        modalType === 'expense' ? 'Despesa' : 
-        modalType === 'cooperative' ? 'Cooperativa' : 
-        modalType === 'temp_movement' ? 'Movimentação Temporária' :
-        category
-      ) || 'Sem descrição',
+      description: formattedDescription.trim(),
       amount: parseFloat(amount),
       date,
       category: isInvestment ? (isInvestOp ? 'Investimento' : 'ResgateInvest') : category || undefined,
@@ -1736,9 +1798,6 @@ export default function App() {
 
     if ((modalType === 'temp_movement' || modalType === 'cooperative') && category === 'Ajuste de Caixa') {
       transactionData.category = adjustmentDirection === 'Saída' ? 'Saída Temporária' : 'Entrada Temporária';
-      if (!description) {
-        transactionData.description = `Ajuste de Caixa (${adjustmentDirection})`;
-      }
     }
 
     const activeTxId = editingId || crypto.randomUUID();
@@ -1753,11 +1812,56 @@ export default function App() {
       } as Transaction;
 
       if (modalType === 'loan' && category === 'Recebimento' && personName) {
-        const personPayments = transactions.filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName === personName);
-        newTransaction.installmentNumber = personPayments.length + 1;
+        // Conta as parcelas a partir do empréstimo mais recente feito para
+        // essa pessoa, para a numeração zerar quando um novo empréstimo é
+        // criado (em vez de continuar somando desde o primeiro empréstimo).
+        const personLoans = transactions
+          .filter(t => t.type === 'loan' && t.category === 'Emprestado' && t.personName === personName)
+          .sort((a, b) => b.date.localeCompare(a.date));
+        const latestLoan = personLoans[0];
+        const latestLoanDate = latestLoan?.date;
+
+        // Pagamentos já feitos neste empréstimo (mais recente primeiro é
+        // irrelevante aqui; a ordem de criação já é cronológica o bastante
+        // para refazer a soma acumulada).
+        const personPayments = transactions
+          .filter(t =>
+            t.type === 'loan' &&
+            t.category === 'Recebimento' &&
+            t.personName === personName &&
+            (!latestLoanDate || t.date >= latestLoanDate)
+          )
+          .sort((a, b) => a.date.localeCompare(b.date));
+
+        // Parcela do empréstimo mais recente (total a receber / nº de parcelas)
+        const installmentValue = latestLoan?.installmentsCount
+          ? (latestLoan.totalToReceive || latestLoan.amount) / latestLoan.installmentsCount
+          : 0;
+
+        if (installmentValue > 0) {
+          // Soma tudo que já foi pago neste empréstimo (sem contar o
+          // pagamento atual) para saber quanto já está acumulado na
+          // parcela em andamento.
+          const totalPaidSoFar = personPayments.reduce((sum, p) => sum + p.amount, 0);
+          const installmentsFullyPaidBefore = Math.floor((totalPaidSoFar + 0.001) / installmentValue);
+
+          const totalPaidWithThis = totalPaidSoFar + newTransaction.amount;
+          const installmentsFullyPaidAfter = Math.floor((totalPaidWithThis + 0.001) / installmentValue);
+
+          const firstInstallmentTouched = installmentsFullyPaidBefore + 1;
+          const lastInstallmentTouched = Math.max(firstInstallmentTouched, installmentsFullyPaidAfter);
+
+          newTransaction.installmentNumber = lastInstallmentTouched;
+          // Quantas parcelas este pagamento fechou por completo (pode ser 0,
+          // se o valor pago só completou parte de uma parcela ainda em aberto).
+          newTransaction.installmentsCovered = Math.max(0, installmentsFullyPaidAfter - installmentsFullyPaidBefore);
+        } else {
+          newTransaction.installmentNumber = personPayments.length + 1;
+          newTransaction.installmentsCovered = 1;
+        }
       }
 
-      setTransactions([newTransaction, ...transactions]);
+      setTransactions(prev => insertTransactionSorted(prev, newTransaction));
     }
 
     if (selectedTempTxId) {
@@ -2306,7 +2410,22 @@ export default function App() {
                 <h2 className="font-bold text-slate-800 text-lg">Filtros de Histórico</h2>
               </div>
               
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {/* Word Search Filter */}
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-400 uppercase">Buscar Palavra</label>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                      type="text"
+                      value={filterSearch}
+                      onChange={(e) => setFilterSearch(e.target.value)}
+                      placeholder="Digite uma palavra..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                    />
+                  </div>
+                </div>
+
                 {/* Type Filter */}
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-400 uppercase">Tipo</label>
@@ -2374,7 +2493,7 @@ export default function App() {
 
                 {/* Date Filter */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-400 uppercase">Dia Específico</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase">Data</label>
                   <input 
                     type="date"
                     value={filterDate}
@@ -2382,48 +2501,15 @@ export default function App() {
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                   />
                 </div>
-
-                {/* Month Filter */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-400 uppercase">Mês</label>
-                  <select 
-                    value={filterMonth}
-                    onChange={(e) => setFilterMonth(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="all">Todos</option>
-                    {Array.from({ length: 12 }, (_, i) => (
-                      <option key={i + 1} value={(i + 1).toString().padStart(2, '0')}>
-                        {format(new Date(2024, i, 1), 'MMMM', { locale: ptBR })}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Year Filter */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-400 uppercase">Ano</label>
-                  <select 
-                    value={filterYear}
-                    onChange={(e) => setFilterYear(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="all">Todos</option>
-                    {[2024, 2025, 2026].map(year => (
-                      <option key={year} value={year.toString()}>{year}</option>
-                    ))}
-                  </select>
-                </div>
               </div>
 
               <div className="flex justify-end pt-2">
                 <button 
                   onClick={() => {
+                    setFilterSearch('');
                     setFilterType('all');
                     setFilterCategory('all');
                     setFilterDate('');
-                    setFilterMonth('all');
-                    setFilterYear('all');
                   }}
                   className="text-xs font-bold text-indigo-600 hover:text-indigo-700 uppercase tracking-wider"
                 >
@@ -2434,11 +2520,35 @@ export default function App() {
 
             {/* List */}
             <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
-              <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <History className="text-slate-400 w-5 h-5" />
-                  <h2 className="font-bold text-slate-800">Resultados ({filteredTransactions.length})</h2>
+              <div className="p-6 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <History className="text-slate-400 w-5 h-5" />
+                    <h2 className="font-bold text-slate-800">
+                      Resultados ({filteredTransactions.length})
+                    </h2>
+                  </div>
+
+                  {filteredTransactions.length > 0 && (
+                    <span
+                      className={cn(
+                        "px-3 py-1 rounded-full text-xs font-extrabold border",
+                        filteredTransactionsSummary.net > 0
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : filteredTransactionsSummary.net < 0
+                          ? "bg-rose-50 text-rose-700 border-rose-200"
+                          : "bg-slate-100 text-slate-700 border-slate-200"
+                      )}
+                    >
+                      {filteredTransactionsSummary.net > 0
+                        ? `+ ${formatCurrency(filteredTransactionsSummary.net)}`
+                        : filteredTransactionsSummary.net < 0
+                        ? `- ${formatCurrency(Math.abs(filteredTransactionsSummary.net))}`
+                        : formatCurrency(0)}
+                    </span>
+                  )}
                 </div>
+
                 <button 
                   onClick={() => setActiveView('dashboard')}
                   className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
@@ -2453,11 +2563,9 @@ export default function App() {
                     <p>Nenhuma transação encontrada com os filtros selecionados.</p>
                   </div>
                 ) : (
-                  filteredTransactions.map((t) => (
-                    <motion.div 
+                  paginatedTransactions.map((t) => (
+                    <div
                       key={t.id}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
                       className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors"
                     >
                       <div className="flex items-center gap-4">
@@ -2466,8 +2574,14 @@ export default function App() {
                         </div>
                         <div>
                           <p className="font-semibold text-slate-800">
-                            {t.type === 'loan' && t.personName ? `${t.personName} - ` : ''}
-                            {t.type === 'cooperative' ? 'Cooperativa' : t.description}
+                            {t.type === 'loan' && t.personName
+                              ? (t.description ? `${t.personName} - ` : t.personName)
+                              : ''}
+                            {t.type === 'cooperative'
+                              ? 'Cooperativa'
+                              : isOtherEarning(t)
+                                ? (t.category || 'Outros')
+                                : (t.description || (t.type !== 'loan' || !t.personName ? (t.category || 'Sem descrição') : ''))}
                             {t.type === 'cooperative' && t.description && t.description !== 'Cooperativa' && (
                               <span className="ml-1 text-slate-500 font-normal text-sm">({t.description})</span>
                             )}
@@ -2512,10 +2626,35 @@ export default function App() {
                             (t.type === 'cooperative' && t.category === 'Entrada') ||
                             (t.type === 'investment' && t.category === 'ResgateInvest')) ? '+' : '-'} {formatCurrency(t.amount)}
                         </div>
-                    </motion.div>
+                    </div>
                   ))
                 )}
               </div>
+
+              {/* Paginação */}
+              {filteredTransactions.length > HISTORY_PAGE_SIZE && (
+                <div className="p-4 border-t border-slate-100 flex items-center justify-between">
+                  <p className="text-xs text-slate-400">
+                    Página {historyPage} de {historyTotalPages}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setHistoryPage(p => Math.max(1, p - 1))}
+                      disabled={historyPage === 1}
+                      className="px-3 py-1.5 rounded-lg text-sm font-medium border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Anterior
+                    </button>
+                    <button
+                      onClick={() => setHistoryPage(p => Math.min(historyTotalPages, p + 1))}
+                      disabled={historyPage === historyTotalPages}
+                      className="px-3 py-1.5 rounded-lg text-sm font-medium border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Próxima
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </motion.section>
         ) : activeView === 'dailyBalance' ? (
@@ -2638,19 +2777,19 @@ export default function App() {
                     <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
                       {dailyStats.todayTransactions.filter(t => t.type === 'earning').map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} {t.category ? `(${t.category})` : ''}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.category || t.description}</span>
                           <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
                       {dailyStats.todayTransactions.filter(t => t.type === 'loan' && (t.category === 'Lucro Empréstimo' || t.category === 'Recebimento de Juros')).map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} ({t.category})</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.category}</span>
                           <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
                       {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Emprestado' && (t.interestAmount || 0) > 0).map(t => (
                         <div key={`${t.id}-interest`} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">Juros: {t.description}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">Juros: {t.personName || t.description || 'Empréstimo'}</span>
                           <span className="font-medium text-emerald-500">+{formatCurrency(t.interestAmount || 0)}</span>
                         </div>
                       ))}
@@ -2666,7 +2805,7 @@ export default function App() {
                     <div className="pl-4 space-y-1 border-l-2 border-emerald-100">
                       {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Recebimento').map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.personName || t.description}</span>
                           <span className="font-medium text-emerald-500">+{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
@@ -2723,7 +2862,7 @@ export default function App() {
                     <div className="pl-4 space-y-1 border-l-2 border-rose-100">
                       {dailyStats.todayTransactions.filter(t => t.type === 'expense').map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description} {t.category ? `(${t.category})` : ''}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.description || t.category || 'Despesa'}</span>
                           <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
@@ -2739,7 +2878,7 @@ export default function App() {
                     <div className="pl-4 space-y-1 border-l-2 border-rose-100">
                       {dailyStats.todayTransactions.filter(t => t.type === 'loan' && t.category === 'Emprestado').map(t => (
                         <div key={t.id} className="flex justify-between items-center text-[10px]">
-                          <span className="text-slate-500 truncate max-w-[150px]">{t.description}</span>
+                          <span className="text-slate-500 truncate max-w-[150px]">{t.personName || t.description || 'Empréstimo'}</span>
                           <span className="font-medium text-rose-500">-{formatCurrency(t.amount)}</span>
                         </div>
                       ))}
@@ -2811,6 +2950,56 @@ export default function App() {
                   const person = loanStats.people.find(p => p.name === selectedPerson);
                   if (!person) return null;
 
+                  // Agrupa as movimentações da pessoa por empréstimo: cada
+                  // transação "Emprestado" inicia um novo grupo, e tudo que
+                  // vem depois dela (recebimentos, juros) pertence a esse
+                  // grupo, até o próximo "Emprestado" aparecer.
+                  const sortedPersonTx = [...person.transactions].sort((a, b) => a.date.localeCompare(b.date));
+                  type LoanGroup = {
+                    id: string;
+                    loan: Transaction | null;
+                    items: Transaction[];
+                    totalLent: number;
+                    totalPaid: number;
+                    installmentsCount: number;
+                    isSettled: boolean;
+                  };
+                  const loanGroups: LoanGroup[] = [];
+                  sortedPersonTx.forEach(t => {
+                    if (t.type === 'loan' && t.category === 'Emprestado') {
+                      loanGroups.push({
+                        id: t.id,
+                        loan: t,
+                        items: [t],
+                        totalLent: t.amount + (t.interestAmount || 0),
+                        totalPaid: 0,
+                        installmentsCount: t.installmentsCount || 0,
+                        isSettled: false
+                      });
+                    } else if (loanGroups.length > 0) {
+                      const current = loanGroups[loanGroups.length - 1];
+                      current.items.push(t);
+                      current.totalPaid += t.amount;
+                    } else {
+                      // Movimentação sem um "Emprestado" anterior (dado antigo) —
+                      // cria um grupo avulso para não perder a informação.
+                      loanGroups.push({
+                        id: `orphan-${t.id}`,
+                        loan: null,
+                        items: [t],
+                        totalLent: 0,
+                        totalPaid: t.amount,
+                        installmentsCount: 0,
+                        isSettled: false
+                      });
+                    }
+                  });
+                  loanGroups.forEach(g => {
+                    g.isSettled = g.totalLent > 0 && g.totalPaid >= g.totalLent - 0.01;
+                  });
+                  // Mais recente primeiro
+                  loanGroups.reverse();
+
                   const reliability = person.totalPaid > 0 
                     ? Math.round((person.onTimeCount / (person.onTimeCount + person.lateCount || 1)) * 100)
                     : null;
@@ -2856,39 +3045,86 @@ export default function App() {
                             <History className="w-4 h-4" />
                             Histórico de Movimentações
                           </h3>
-                          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
-                            <div className="divide-y divide-slate-50">
-                              {[...person.transactions].reverse().map((t) => (
-                                <div key={t.id} className="p-4 flex justify-between items-center hover:bg-slate-50 transition-colors">
-                                  <div>
-                                    <p className="font-bold text-slate-800 text-sm">{t.description}</p>
-                                    <div className="flex items-center gap-2 mt-1">
-                                      <span className={cn(
-                                        "text-[10px] font-bold uppercase px-1.5 py-0.5 rounded",
-                                        t.category === 'Emprestado' ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"
-                                      )}>
-                                        {t.category}
-                                      </span>
-                                      <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</span>
-                                      {t.dueDate && (
-                                        <span className="text-[10px] text-amber-600 font-bold">Vence: {format(parseISO(t.dueDate), "dd/MM/yy")}</span>
-                                      )}
+                          <div className="space-y-3">
+                            {loanGroups.map((group) => {
+                              const isExpanded = expandedLoanGroupId === group.id;
+                              return (
+                                <div key={group.id} className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                                  <button
+                                    onClick={() => setExpandedLoanGroupId(isExpanded ? null : group.id)}
+                                    className="w-full p-4 flex justify-between items-center hover:bg-slate-50 transition-colors text-left"
+                                  >
+                                    <div>
+                                      <div className="flex items-center gap-2">
+                                        <p className="font-bold text-slate-800 text-sm">
+                                          {group.loan ? formatCurrency(group.loan.amount) : 'Movimentações'}
+                                        </p>
+                                        {group.isSettled && (
+                                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600">Quitado</span>
+                                        )}
+                                        {!group.isSettled && group.loan && (
+                                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">Em andamento</span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 mt-1">
+                                        {group.loan && (
+                                          <span className="text-[10px] text-slate-400">
+                                            Emprestado em {format(parseISO(group.loan.date), "dd/MM/yyyy")}
+                                          </span>
+                                        )}
+                                        {group.installmentsCount > 0 && (
+                                          <span className="text-[10px] text-slate-400">• {group.installmentsCount} parcelas</span>
+                                        )}
+                                      </div>
                                     </div>
-                                  </div>
-                                  <div className="text-right">
-                                    <p className={cn(
-                                      "font-black",
-                                      t.category === 'Emprestado' ? "text-rose-600" : "text-emerald-600"
-                                    )}>
-                                      {t.category === 'Emprestado' ? '-' : '+'} {formatCurrency(t.amount)}
-                                    </p>
-                                    {t.interestAmount && t.interestAmount > 0 && (
-                                      <p className="text-[10px] text-slate-400 font-bold">+ {formatCurrency(t.interestAmount)} juros</p>
-                                    )}
-                                  </div>
+                                    <div className="flex items-center gap-2">
+                                      <div className="text-right">
+                                        <p className="font-black text-slate-700 text-sm">{formatCurrency(group.totalPaid)} pago</p>
+                                        {group.totalLent > 0 && (
+                                          <p className="text-[10px] text-slate-400">de {formatCurrency(group.totalLent)}</p>
+                                        )}
+                                      </div>
+                                      {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+                                    </div>
+                                  </button>
+
+                                  {isExpanded && (
+                                    <div className="divide-y divide-slate-50 border-t border-slate-100">
+                                      {[...group.items].reverse().map((t) => (
+                                        <div key={t.id} className="p-4 flex justify-between items-center hover:bg-slate-50 transition-colors">
+                                          <div>
+                                            <p className="font-bold text-slate-800 text-sm">{t.description || t.category}</p>
+                                            <div className="flex items-center gap-2 mt-1">
+                                              <span className={cn(
+                                                "text-[10px] font-bold uppercase px-1.5 py-0.5 rounded",
+                                                t.category === 'Emprestado' ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"
+                                              )}>
+                                                {t.category}
+                                              </span>
+                                              <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</span>
+                                              {t.dueDate && (
+                                                <span className="text-[10px] text-amber-600 font-bold">Vence: {format(parseISO(t.dueDate), "dd/MM/yy")}</span>
+                                              )}
+                                            </div>
+                                          </div>
+                                          <div className="text-right">
+                                            <p className={cn(
+                                              "font-black",
+                                              t.category === 'Emprestado' ? "text-rose-600" : "text-emerald-600"
+                                            )}>
+                                              {t.category === 'Emprestado' ? '-' : '+'} {formatCurrency(t.amount)}
+                                            </p>
+                                            {t.interestAmount && t.interestAmount > 0 && (
+                                              <p className="text-[10px] text-slate-400 font-bold">+ {formatCurrency(t.interestAmount)} juros</p>
+                                            )}
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
-                              ))}
-                            </div>
+                              );
+                            })}
                           </div>
                         </div>
 
@@ -3091,7 +3327,15 @@ export default function App() {
                               <div className="flex items-center gap-1">
                                 <span className="text-[10px] text-slate-400 font-bold uppercase">{t.category}</span>
                                 {t.isInstallment && <span className="text-[8px] bg-indigo-50 text-indigo-600 px-1 rounded font-bold">Parcelado ({t.installmentsCount})</span>}
-                                {t.installmentNumber && <span className="text-[8px] bg-emerald-50 text-emerald-600 px-1 rounded font-bold">Parc. {t.installmentNumber}</span>}
+                                {t.installmentNumber && (
+                                  <span className="text-[8px] bg-emerald-50 text-emerald-600 px-1 rounded font-bold">
+                                    {t.installmentsCovered === 0
+                                      ? `Parc. ${t.installmentNumber} (parcial)`
+                                      : t.installmentsCovered && t.installmentsCovered > 1
+                                        ? `Parc. ${t.installmentNumber - t.installmentsCovered + 1}-${t.installmentNumber}`
+                                        : `Parc. ${t.installmentNumber}`}
+                                  </span>
+                                )}
                               </div>
                               <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yy")}</span>
                             </div>
@@ -3386,42 +3630,6 @@ export default function App() {
                             <p className={cn("text-2xl font-black", annualProfit >= 0 ? "text-indigo-600" : "text-rose-600")}>
                               {formatCurrency(annualProfit)}
                             </p>
-                          </div>
-                        </div>
-
-                        {/* Evolution Chart */}
-                        <div className="bg-white p-6 rounded-[2.5rem] border border-slate-100 shadow-sm">
-                          <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-6">Evolução Mensal</h3>
-                          <div className="h-[300px] w-full">
-                            <ResponsiveContainer width="100%" height="100%">
-                              <AreaChart data={monthlyData}>
-                                <defs>
-                                  <linearGradient id="colorEarnings" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.1}/>
-                                    <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
-                                  </linearGradient>
-                                  <linearGradient id="colorExpenses" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.1}/>
-                                    <stop offset="95%" stopColor="#f43f5e" stopOpacity={0}/>
-                                  </linearGradient>
-                                  <linearGradient id="colorLoans" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.1}/>
-                                    <stop offset="95%" stopColor="#f59e0b" stopOpacity={0}/>
-                                  </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} />
-                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} tickFormatter={(val) => `R$ ${val/1000}k`} />
-                                <Tooltip 
-                                  contentStyle={{borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}
-                                  formatter={(val: number) => formatCurrency(val)}
-                                />
-                                <Legend verticalAlign="top" height={36} iconType="circle" />
-                                <Area type="monotone" dataKey="earnings" name="Ganhos" stroke="#10b981" fillOpacity={1} fill="url(#colorEarnings)" strokeWidth={3} />
-                                <Area type="monotone" dataKey="expenses" name="Despesas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorExpenses)" strokeWidth={3} />
-                                <Area type="monotone" dataKey="loans" name="Empréstimos" stroke="#f59e0b" fillOpacity={1} fill="url(#colorLoans)" strokeWidth={3} />
-                              </AreaChart>
-                            </ResponsiveContainer>
                           </div>
                         </div>
 
@@ -5498,31 +5706,6 @@ export default function App() {
                       </div>
                     </div>
                   </>
-                )}
-
-                {/* Payment History - Only for Loan (Recebimento) */}
-                {modalType === 'loan' && category === 'Recebimento' && personName && (
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-slate-400 uppercase tracking-widest">Parcelas Pagas</label>
-                    <div className="bg-slate-50 rounded-2xl border border-slate-100 divide-y divide-slate-100 overflow-hidden">
-                      {(() => {
-                        const personPayments = transactions
-                          .filter(t => t.type === 'loan' && t.category === 'Recebimento' && t.personName?.trim().toLowerCase() === personName.trim().toLowerCase())
-                          .sort((a, b) => parseISO(a.date).getTime() - parseISO(b.date).getTime());
-                        
-                        if (personPayments.length === 0) {
-                          return <p className="p-4 text-xs text-slate-400 text-center italic">Nenhuma parcela paga ainda.</p>;
-                        }
-                        return personPayments.map((p, idx) => (
-                          <div key={p.id} className="p-3 flex justify-between items-center text-xs">
-                            <span className="font-bold text-slate-600">Parcela {p.installmentNumber || idx + 1}</span>
-                            <span className="text-slate-400">{format(parseISO(p.date), "dd/MM/yyyy")}</span>
-                            <span className="font-bold text-emerald-600">{formatCurrency(p.amount)}</span>
-                          </div>
-                        ));
-                      })()}
-                    </div>
-                  </div>
                 )}
 
                 {/* Description */}

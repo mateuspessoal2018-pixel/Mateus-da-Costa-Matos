@@ -50,6 +50,7 @@ export interface Transaction {
   isInstallment?: boolean;
   installmentsCount?: number;
   installmentNumber?: number;
+  installmentsCovered?: number;
   dueDate?: string;
   referenceMonth?: string;
   isReturned?: boolean;
