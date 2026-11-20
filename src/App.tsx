@@ -1274,26 +1274,17 @@ React.useEffect(() => {
   };
 
   const getLoanInstallmentSuggestion = (group: LoanGroup) => {
-    const payments = group.items
+    const rawPayments = group.items
       .filter(t => t.type === 'loan' && t.category === 'Recebimento')
-      .sort((a, b) => (a.installmentNumber || 999) - (b.installmentNumber || 999) || a.date.localeCompare(b.date));
+      .sort((a, b) => a.date.localeCompare(b.date));
 
     const coveredNumbers = new Set<number>();
     const partialNumbers = new Set<number>();
+    const partialAmountByNumber = new Map<number, number>();
+    const displayMetaById = new Map<string, { number: number; covered: number }>();
 
-    payments.forEach((p, idx) => {
-      const num = p.installmentNumber || (idx + 1);
-      if (p.installmentsCovered === 0) {
-        partialNumbers.add(num);
-      } else if (p.installmentsCovered && p.installmentsCovered > 1) {
-        const start = Math.max(1, num - p.installmentsCovered + 1);
-        for (let k = start; k <= num; k++) {
-          coveredNumbers.add(k);
-        }
-      } else {
-        coveredNumbers.add(num);
-      }
-    });
+    const legacyPayments = rawPayments.filter(p => !p.loanId);
+    const linkedPayments = rawPayments.filter(p => p.loanId === group.id);
 
     const mode = group.loan?.installmentMode || 'numbered';
     const formatInstallmentLabel = (num: number) =>
@@ -1302,6 +1293,57 @@ React.useEffect(() => {
         : `Parcela ${num}`;
 
     if (group.installmentsCount > 0) {
+      const installmentValue = group.totalLent / group.installmentsCount;
+
+      // Para pagamentos antigos sem loanId, calcula as parcelas exclusivamente
+      // pelo total pago dentro deste empréstimo (ignorando installmentNumber antigo
+      // que possa ter vindo do histórico total de todos os empréstimos).
+      let legacyAccumulated = 0;
+      legacyPayments.forEach((p) => {
+        const beforeFull = Math.floor((legacyAccumulated + 0.001) / installmentValue);
+        legacyAccumulated += p.amount;
+        const afterFull = Math.floor((legacyAccumulated + 0.001) / installmentValue);
+        const firstTouched = Math.min(group.installmentsCount, beforeFull + 1);
+        const lastTouched = Math.min(group.installmentsCount, Math.max(firstTouched, afterFull));
+        const covered = Math.max(0, afterFull - beforeFull);
+
+        displayMetaById.set(p.id, { number: lastTouched, covered });
+
+        if (covered > 0) {
+          for (let k = beforeFull + 1; k <= Math.min(group.installmentsCount, afterFull); k++) {
+            coveredNumbers.add(k);
+          }
+        }
+      });
+
+      const legacyFullyCovered = Math.floor((legacyAccumulated + 0.001) / installmentValue);
+      const legacyRemainder = legacyAccumulated - legacyFullyCovered * installmentValue;
+      if (legacyRemainder > 0.01 && legacyFullyCovered < group.installmentsCount) {
+        const openInst = legacyFullyCovered + 1;
+        partialNumbers.add(openInst);
+        partialAmountByNumber.set(openInst, (partialAmountByNumber.get(openInst) || 0) + legacyRemainder);
+      }
+
+      // Para pagamentos vinculados explicitamente a este empréstimo (loanId === group.id),
+      // respeita o número da parcela escolhido para este empréstimo.
+      linkedPayments.forEach((p, idx) => {
+        const num = p.installmentNumber || (legacyFullyCovered + idx + 1);
+        const covered = p.installmentsCovered ?? 1;
+        displayMetaById.set(p.id, { number: num, covered });
+
+        if (covered === 0) {
+          partialNumbers.add(num);
+          partialAmountByNumber.set(num, (partialAmountByNumber.get(num) || 0) + p.amount);
+        } else if (covered > 1) {
+          const start = Math.max(1, num - covered + 1);
+          for (let k = start; k <= num; k++) {
+            coveredNumbers.add(k);
+          }
+        } else {
+          coveredNumbers.add(num);
+        }
+      });
+
       let suggestedNumber = group.installmentsCount;
       for (let n = 1; n <= group.installmentsCount; n++) {
         if (!coveredNumbers.has(n)) {
@@ -1310,16 +1352,23 @@ React.useEffect(() => {
         }
       }
 
-      const installmentValue = group.totalLent / group.installmentsCount;
-      const partialPaidOnSuggested = payments
-        .filter(p => p.installmentNumber === suggestedNumber && p.installmentsCovered === 0)
-        .reduce((sum, p) => sum + p.amount, 0);
+      const partialPaidOnSuggested = !coveredNumbers.has(suggestedNumber)
+        ? (partialAmountByNumber.get(suggestedNumber) || 0)
+        : 0;
       const suggestedAmount = Math.max(0, installmentValue - partialPaidOnSuggested);
+
+      const payments = [...rawPayments].sort((a, b) => {
+        const numA = displayMetaById.get(a.id)?.number || 999;
+        const numB = displayMetaById.get(b.id)?.number || 999;
+        return numA - numB || a.date.localeCompare(b.date);
+      });
 
       return {
         payments,
         coveredNumbers,
         partialNumbers,
+        partialAmountByNumber,
+        displayMetaById,
         suggestedNumber,
         installmentValue,
         suggestedAmount,
@@ -1328,13 +1377,44 @@ React.useEffect(() => {
       };
     }
 
-    const maxPaidNum = payments.reduce((max, p, idx) => Math.max(max, p.installmentNumber || (idx + 1)), 0);
-    const suggestedNumber = maxPaidNum + 1;
+    // Empréstimo sem número fixo de parcelas: numera sequencialmente
+    // apenas os pagamentos pertencentes a este empréstimo.
+    legacyPayments.forEach((p, idx) => {
+      const num = idx + 1;
+      displayMetaById.set(p.id, { number: num, covered: 1 });
+      coveredNumbers.add(num);
+    });
+
+    let nextSequential = legacyPayments.length + 1;
+    linkedPayments.forEach((p) => {
+      const num = p.installmentNumber || nextSequential;
+      const covered = p.installmentsCovered ?? 1;
+      displayMetaById.set(p.id, { number: num, covered });
+      if (covered === 0) {
+        partialNumbers.add(num);
+      } else {
+        coveredNumbers.add(num);
+      }
+      nextSequential = Math.max(nextSequential, num + 1);
+    });
+
+    let suggestedNumber = 1;
+    while (coveredNumbers.has(suggestedNumber)) {
+      suggestedNumber += 1;
+    }
+
+    const payments = [...rawPayments].sort((a, b) => {
+      const numA = displayMetaById.get(a.id)?.number || 999;
+      const numB = displayMetaById.get(b.id)?.number || 999;
+      return numA - numB || a.date.localeCompare(b.date);
+    });
 
     return {
       payments,
       coveredNumbers,
       partialNumbers,
+      partialAmountByNumber,
+      displayMetaById,
       suggestedNumber,
       installmentValue: 0,
       suggestedAmount: group.pending,
@@ -1347,8 +1427,10 @@ React.useEffect(() => {
     if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento' || !personName.trim()) {
       return [];
     }
-    return buildPersonLoanGroups(personName, editingId).filter(g => g.loan !== null);
-  }, [isModalOpen, modalType, category, personName, transactions, editingId]);
+    return buildPersonLoanGroups(personName, editingId).filter(
+      g => g.loan !== null && (!g.isSettled || (!!editingId && g.id === selectedLoanId))
+    );
+  }, [isModalOpen, modalType, category, personName, transactions, editingId, selectedLoanId]);
 
   React.useEffect(() => {
     if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento') return;
@@ -2028,9 +2110,9 @@ React.useEffect(() => {
         : 0;
 
       if (installmentValue > 0) {
-        const partialPaidOnChosen = targetPayments
-          .filter(p => p.installmentNumber === chosenNum && p.installmentsCovered === 0)
-          .reduce((sum, p) => sum + p.amount, 0);
+        const partialPaidOnChosen = !suggestion?.coveredNumbers.has(chosenNum)
+          ? (suggestion?.partialAmountByNumber.get(chosenNum) || 0)
+          : 0;
         const effectiveAmount = partialPaidOnChosen + paymentAmount;
         const covered = Math.floor((effectiveAmount + 0.001) / installmentValue);
 
@@ -3324,10 +3406,10 @@ React.useEffect(() => {
                                           const labelFor = (num: number) => mode === 'monthly'
                                             ? (LOAN_MONTH_NAMES[(num - 1) % 12] || `Parcela ${num}`)
                                             : `Parcela ${num}`;
-                                          const paymentDisplayLabel = (t: Transaction, num: number) => {
-                                            if (t.installmentsCovered === 0) return `${labelFor(num)} (parcial)`;
-                                            if (t.installmentsCovered && t.installmentsCovered > 1) {
-                                              const startNum = Math.max(1, num - t.installmentsCovered + 1);
+                                          const paymentDisplayLabel = (num: number, covered?: number) => {
+                                            if (covered === 0) return `${labelFor(num)} (parcial)`;
+                                            if (covered && covered > 1) {
+                                              const startNum = Math.max(1, num - covered + 1);
                                               return mode === 'monthly'
                                                 ? `${labelFor(startNum)} – ${labelFor(num)}`
                                                 : `Parcelas ${startNum}-${num}`;
@@ -3337,11 +3419,13 @@ React.useEffect(() => {
                                           return (
                                             <div className="divide-y divide-slate-50">
                                               {payments.map((t, idx) => {
-                                                const installmentNum = t.installmentNumber || (idx + 1);
+                                                const meta = suggestion.displayMetaById.get(t.id);
+                                                const installmentNum = meta?.number ?? (t.installmentNumber || (idx + 1));
+                                                const installmentsCovered = meta?.covered ?? t.installmentsCovered;
                                                 return (
                                                   <div key={t.id} className="p-3.5 flex justify-between items-center">
                                                     <div>
-                                                      <p className="font-bold text-slate-700 text-sm">{paymentDisplayLabel(t, installmentNum)}</p>
+                                                      <p className="font-bold text-slate-700 text-sm">{paymentDisplayLabel(installmentNum, installmentsCovered)}</p>
                                                       <p className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
                                                     </div>
                                                     <p className="font-black text-emerald-600 text-sm">+ {formatCurrency(t.amount)}</p>
@@ -3367,7 +3451,8 @@ React.useEffect(() => {
                                       ) : (
                                         <div className="divide-y divide-slate-50">
                                           {payments.map((t, idx) => {
-                                            const installmentNum = t.installmentNumber || (idx + 1);
+                                            const meta = suggestion.displayMetaById.get(t.id);
+                                            const installmentNum = meta?.number ?? (t.installmentNumber || (idx + 1));
                                             const label = mode === 'monthly'
                                               ? (LOAN_MONTH_NAMES[(installmentNum - 1) % 12] || `Parcela ${installmentNum}`)
                                               : `Parcela ${installmentNum}`;
@@ -5884,7 +5969,10 @@ React.useEffect(() => {
                           className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
                         />
                         <datalist id="loan-people-options">
-                          {loanStats.people.map(p => (
+                          {(modalType === 'loan' && category === 'Recebimento'
+                            ? loanStats.people.filter(p => p.pending > 0.01)
+                            : loanStats.people
+                          ).map(p => (
                             <option key={p.name} value={p.name} />
                           ))}
                         </datalist>
@@ -5932,7 +6020,7 @@ React.useEffect(() => {
 
                         {modalPersonLoans.length === 0 ? (
                           <p className="text-xs text-slate-500 italic">
-                            Nenhum empréstimo registrado ainda para este nome.
+                            Nenhum empréstimo em aberto encontrado para este nome.
                           </p>
                         ) : (
                           <>
