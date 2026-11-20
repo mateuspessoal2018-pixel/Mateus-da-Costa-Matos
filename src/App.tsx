@@ -1141,11 +1141,14 @@ React.useEffect(() => {
   const [interestAmount, setInterestAmount] = useState('');
   const [totalToReceive, setTotalToReceive] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
+  const [installmentMode, setInstallmentMode] = useState<'numbered' | 'monthly'>('numbered');
   const [installmentsCount, setInstallmentsCount] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [referenceMonth, setReferenceMonth] = useState(format(new Date(), 'yyyy-MM'));
   const [selectedTempTxId, setSelectedTempTxId] = useState<string | null>(null);
   const [adjustmentDirection, setAdjustmentDirection] = useState<'Entrada' | 'Saída'>('Entrada');
+  const [selectedLoanId, setSelectedLoanId] = useState<string>('');
+  const [manualInstallmentNumber, setManualInstallmentNumber] = useState<string>('');
 
   const formatCurrencyInput = (value: string | number) => {
     if (value === undefined || value === null || value === '') return '';
@@ -1175,6 +1178,200 @@ React.useEffect(() => {
       setTotalToReceive((p + i).toString());
     }
   }, [amount, interestAmount, modalType]);
+
+  type LoanGroup = {
+    id: string;
+    loan: Transaction | null;
+    items: Transaction[];
+    totalLent: number;
+    totalPaid: number;
+    pending: number;
+    installmentsCount: number;
+    isSettled: boolean;
+  };
+
+  const LOAN_MONTH_NAMES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+  const buildPersonLoanGroups = (targetName: string, excludeTxId?: string | null): LoanGroup[] => {
+    const normalized = targetName.trim().toLowerCase();
+    if (!normalized) return [];
+
+    const sortedPersonTx = transactions
+      .filter(t =>
+        t.id !== excludeTxId &&
+        (t.type === 'loan' || (t.type === 'earning' && t.category === 'Empréstimo')) &&
+        t.personName?.trim().toLowerCase() === normalized
+      )
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const loanGroups: LoanGroup[] = [];
+    const groupMap = new Map<string, LoanGroup>();
+
+    sortedPersonTx.forEach(t => {
+      if (t.type === 'loan' && t.category === 'Emprestado') {
+        const group: LoanGroup = {
+          id: t.id,
+          loan: t,
+          items: [t],
+          totalLent: t.amount + (t.interestAmount || 0),
+          totalPaid: 0,
+          pending: 0,
+          installmentsCount: t.installmentsCount || 0,
+          isSettled: false
+        };
+        loanGroups.push(group);
+        groupMap.set(group.id, group);
+      }
+    });
+
+    const chronologicalLoanGroups = [...loanGroups];
+    const orphanGroups: LoanGroup[] = [];
+
+    sortedPersonTx.forEach(t => {
+      if (t.type === 'loan' && t.category === 'Emprestado') return;
+
+      let targetGroup: LoanGroup | undefined;
+      if (t.loanId && groupMap.has(t.loanId)) {
+        targetGroup = groupMap.get(t.loanId);
+      } else {
+        // Fallback para registros antigos sem loanId: vincula ao empréstimo
+        // mais recente feito até a data do pagamento.
+        for (let i = chronologicalLoanGroups.length - 1; i >= 0; i--) {
+          const g = chronologicalLoanGroups[i];
+          if (g.loan && g.loan.date <= t.date) {
+            targetGroup = g;
+            break;
+          }
+        }
+      }
+
+      if (targetGroup) {
+        targetGroup.items.push(t);
+        if (t.category !== 'Recebimento de Juros') {
+          targetGroup.totalPaid += t.amount;
+        }
+      } else {
+        orphanGroups.push({
+          id: `orphan-${t.id}`,
+          loan: null,
+          items: [t],
+          totalLent: 0,
+          totalPaid: t.category !== 'Recebimento de Juros' ? t.amount : 0,
+          pending: 0,
+          installmentsCount: 0,
+          isSettled: false
+        });
+      }
+    });
+
+    const allGroups = [...orphanGroups, ...loanGroups];
+    allGroups.forEach(g => {
+      g.pending = Math.max(0, g.totalLent - g.totalPaid);
+      g.isSettled = g.totalLent > 0 && g.totalPaid >= g.totalLent - 0.01;
+    });
+
+    return allGroups.reverse();
+  };
+
+  const getLoanInstallmentSuggestion = (group: LoanGroup) => {
+    const payments = group.items
+      .filter(t => t.type === 'loan' && t.category === 'Recebimento')
+      .sort((a, b) => (a.installmentNumber || 999) - (b.installmentNumber || 999) || a.date.localeCompare(b.date));
+
+    const coveredNumbers = new Set<number>();
+    const partialNumbers = new Set<number>();
+
+    payments.forEach((p, idx) => {
+      const num = p.installmentNumber || (idx + 1);
+      if (p.installmentsCovered === 0) {
+        partialNumbers.add(num);
+      } else if (p.installmentsCovered && p.installmentsCovered > 1) {
+        const start = Math.max(1, num - p.installmentsCovered + 1);
+        for (let k = start; k <= num; k++) {
+          coveredNumbers.add(k);
+        }
+      } else {
+        coveredNumbers.add(num);
+      }
+    });
+
+    const mode = group.loan?.installmentMode || 'numbered';
+    const formatInstallmentLabel = (num: number) =>
+      mode === 'monthly'
+        ? `${LOAN_MONTH_NAMES[(num - 1) % 12] || `Parcela ${num}`} (Parc. ${num})`
+        : `Parcela ${num}`;
+
+    if (group.installmentsCount > 0) {
+      let suggestedNumber = group.installmentsCount;
+      for (let n = 1; n <= group.installmentsCount; n++) {
+        if (!coveredNumbers.has(n)) {
+          suggestedNumber = n;
+          break;
+        }
+      }
+
+      const installmentValue = group.totalLent / group.installmentsCount;
+      const partialPaidOnSuggested = payments
+        .filter(p => p.installmentNumber === suggestedNumber && p.installmentsCovered === 0)
+        .reduce((sum, p) => sum + p.amount, 0);
+      const suggestedAmount = Math.max(0, installmentValue - partialPaidOnSuggested);
+
+      return {
+        payments,
+        coveredNumbers,
+        partialNumbers,
+        suggestedNumber,
+        installmentValue,
+        suggestedAmount,
+        isPartialInProgress: partialNumbers.has(suggestedNumber) && !coveredNumbers.has(suggestedNumber),
+        formatInstallmentLabel
+      };
+    }
+
+    const maxPaidNum = payments.reduce((max, p, idx) => Math.max(max, p.installmentNumber || (idx + 1)), 0);
+    const suggestedNumber = maxPaidNum + 1;
+
+    return {
+      payments,
+      coveredNumbers,
+      partialNumbers,
+      suggestedNumber,
+      installmentValue: 0,
+      suggestedAmount: group.pending,
+      isPartialInProgress: false,
+      formatInstallmentLabel
+    };
+  };
+
+  const modalPersonLoans = useMemo(() => {
+    if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento' || !personName.trim()) {
+      return [];
+    }
+    return buildPersonLoanGroups(personName, editingId).filter(g => g.loan !== null);
+  }, [isModalOpen, modalType, category, personName, transactions, editingId]);
+
+  React.useEffect(() => {
+    if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento') return;
+
+    if (modalPersonLoans.length === 0) {
+      if (selectedLoanId) setSelectedLoanId('');
+      if (!editingId && manualInstallmentNumber) setManualInstallmentNumber('');
+      return;
+    }
+
+    const currentValid = modalPersonLoans.find(g => g.id === selectedLoanId);
+    if (!currentValid) {
+      const preferred = modalPersonLoans.find(g => !g.isSettled) || modalPersonLoans[0];
+      setSelectedLoanId(preferred.id);
+      if (!editingId) {
+        const sug = getLoanInstallmentSuggestion(preferred);
+        setManualInstallmentNumber(String(sug.suggestedNumber));
+      }
+    } else if (!editingId && !manualInstallmentNumber) {
+      const sug = getLoanInstallmentSuggestion(currentValid);
+      setManualInstallmentNumber(String(sug.suggestedNumber));
+    }
+  }, [isModalOpen, modalType, category, modalPersonLoans, selectedLoanId, editingId]);
 
   const today = new Date();
 
@@ -1364,8 +1561,11 @@ React.useEffect(() => {
         peopleMap[name].lastPaymentDate = t.date;
 
         // Check if on time
-        // We look for the most recent loan before this payment that has a due date
-        const relevantLoan = [...loanTransactions]
+        // Prefer the linked loan when available; otherwise fall back to the most recent loan before this payment
+        const linkedLoan = t.loanId
+          ? loanTransactions.find(lt => lt.id === t.loanId && lt.dueDate)
+          : undefined;
+        const relevantLoan = linkedLoan || [...loanTransactions]
           .filter(lt => lt.personName === t.personName && lt.category === 'Emprestado' && lt.dueDate && parseISO(lt.date) <= parseISO(t.date))
           .sort((a, b) => parseISO(b.date).getTime() - parseISO(a.date).getTime())[0];
 
@@ -1742,6 +1942,9 @@ React.useEffect(() => {
     setTotalToReceive(t.totalToReceive?.toString() || '');
     setIsInstallment(t.isInstallment || false);
     setInstallmentsCount(t.installmentsCount?.toString() || '');
+    setInstallmentMode(t.installmentMode || 'numbered');
+    setSelectedLoanId(t.loanId || '');
+    setManualInstallmentNumber(t.installmentNumber ? t.installmentNumber.toString() : '');
     setDueDate(t.dueDate || '');
     setIsModalOpen(true);
   };
@@ -1792,6 +1995,8 @@ React.useEffect(() => {
       totalToReceive: modalType === 'loan' ? parseFloat(totalToReceive) || 0 : undefined,
       isInstallment: modalType === 'loan' && category === 'Emprestado' ? isInstallment : undefined,
       installmentsCount: modalType === 'loan' && category === 'Emprestado' && isInstallment ? parseInt(installmentsCount) || 0 : undefined,
+      installmentMode: modalType === 'loan' && category === 'Emprestado' && isInstallment ? installmentMode : undefined,
+      loanId: modalType === 'loan' && category === 'Recebimento' ? (selectedLoanId || undefined) : undefined,
       dueDate: modalType === 'loan' && category === 'Emprestado' ? dueDate : undefined,
       referenceMonth: (modalType === 'cooperative' || modalType === 'temp_movement') ? referenceMonth : undefined,
     };
@@ -1802,8 +2007,68 @@ React.useEffect(() => {
 
     const activeTxId = editingId || crypto.randomUUID();
 
+    const computeRepaymentInstallmentMeta = (paymentAmount: number, excludeId?: string | null) => {
+      const personGroups = buildPersonLoanGroups(personName, excludeId).filter(g => g.loan !== null);
+      const targetGroup = (selectedLoanId ? personGroups.find(g => g.id === selectedLoanId) : undefined)
+        || personGroups.find(g => !g.isSettled)
+        || personGroups[0];
+
+      const targetLoan = targetGroup?.loan || null;
+      const targetPayments = targetGroup
+        ? targetGroup.items.filter(t => t.type === 'loan' && t.category === 'Recebimento')
+        : [];
+      const suggestion = targetGroup ? getLoanInstallmentSuggestion(targetGroup) : null;
+      const parsedManual = parseInt(manualInstallmentNumber, 10);
+      const chosenNum = Number.isFinite(parsedManual) && parsedManual >= 1
+        ? parsedManual
+        : (suggestion?.suggestedNumber || (targetPayments.length + 1));
+
+      const installmentValue = targetLoan?.installmentsCount
+        ? (targetLoan.totalToReceive || (targetLoan.amount + (targetLoan.interestAmount || 0))) / targetLoan.installmentsCount
+        : 0;
+
+      if (installmentValue > 0) {
+        const partialPaidOnChosen = targetPayments
+          .filter(p => p.installmentNumber === chosenNum && p.installmentsCovered === 0)
+          .reduce((sum, p) => sum + p.amount, 0);
+        const effectiveAmount = partialPaidOnChosen + paymentAmount;
+        const covered = Math.floor((effectiveAmount + 0.001) / installmentValue);
+
+        if (covered <= 0) {
+          return {
+            loanId: targetLoan?.id,
+            installmentNumber: chosenNum,
+            installmentsCovered: 0
+          };
+        }
+        if (covered === 1) {
+          return {
+            loanId: targetLoan?.id,
+            installmentNumber: chosenNum,
+            installmentsCovered: 1
+          };
+        }
+        return {
+          loanId: targetLoan?.id,
+          installmentNumber: chosenNum + covered - 1,
+          installmentsCovered: covered
+        };
+      }
+
+      return {
+        loanId: targetLoan?.id,
+        installmentNumber: chosenNum,
+        installmentsCovered: 1
+      };
+    };
+
     if (editingId) {
-      setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...transactionData } : t));
+      let updatedData = { ...transactionData };
+      if (modalType === 'loan' && category === 'Recebimento' && personName) {
+        const meta = computeRepaymentInstallmentMeta(parseFloat(amount) || 0, editingId);
+        updatedData = { ...updatedData, ...meta };
+      }
+      setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...updatedData } : t));
     } else {
       const newTransaction: Transaction = {
         id: activeTxId,
@@ -1812,53 +2077,10 @@ React.useEffect(() => {
       } as Transaction;
 
       if (modalType === 'loan' && category === 'Recebimento' && personName) {
-        // Conta as parcelas a partir do empréstimo mais recente feito para
-        // essa pessoa, para a numeração zerar quando um novo empréstimo é
-        // criado (em vez de continuar somando desde o primeiro empréstimo).
-        const personLoans = transactions
-          .filter(t => t.type === 'loan' && t.category === 'Emprestado' && t.personName === personName)
-          .sort((a, b) => b.date.localeCompare(a.date));
-        const latestLoan = personLoans[0];
-        const latestLoanDate = latestLoan?.date;
-
-        // Pagamentos já feitos neste empréstimo (mais recente primeiro é
-        // irrelevante aqui; a ordem de criação já é cronológica o bastante
-        // para refazer a soma acumulada).
-        const personPayments = transactions
-          .filter(t =>
-            t.type === 'loan' &&
-            t.category === 'Recebimento' &&
-            t.personName === personName &&
-            (!latestLoanDate || t.date >= latestLoanDate)
-          )
-          .sort((a, b) => a.date.localeCompare(b.date));
-
-        // Parcela do empréstimo mais recente (total a receber / nº de parcelas)
-        const installmentValue = latestLoan?.installmentsCount
-          ? (latestLoan.totalToReceive || latestLoan.amount) / latestLoan.installmentsCount
-          : 0;
-
-        if (installmentValue > 0) {
-          // Soma tudo que já foi pago neste empréstimo (sem contar o
-          // pagamento atual) para saber quanto já está acumulado na
-          // parcela em andamento.
-          const totalPaidSoFar = personPayments.reduce((sum, p) => sum + p.amount, 0);
-          const installmentsFullyPaidBefore = Math.floor((totalPaidSoFar + 0.001) / installmentValue);
-
-          const totalPaidWithThis = totalPaidSoFar + newTransaction.amount;
-          const installmentsFullyPaidAfter = Math.floor((totalPaidWithThis + 0.001) / installmentValue);
-
-          const firstInstallmentTouched = installmentsFullyPaidBefore + 1;
-          const lastInstallmentTouched = Math.max(firstInstallmentTouched, installmentsFullyPaidAfter);
-
-          newTransaction.installmentNumber = lastInstallmentTouched;
-          // Quantas parcelas este pagamento fechou por completo (pode ser 0,
-          // se o valor pago só completou parte de uma parcela ainda em aberto).
-          newTransaction.installmentsCovered = Math.max(0, installmentsFullyPaidAfter - installmentsFullyPaidBefore);
-        } else {
-          newTransaction.installmentNumber = personPayments.length + 1;
-          newTransaction.installmentsCovered = 1;
-        }
+        const meta = computeRepaymentInstallmentMeta(newTransaction.amount);
+        newTransaction.loanId = meta.loanId;
+        newTransaction.installmentNumber = meta.installmentNumber;
+        newTransaction.installmentsCovered = meta.installmentsCovered;
       }
 
       setTransactions(prev => insertTransactionSorted(prev, newTransaction));
@@ -1927,9 +2149,12 @@ React.useEffect(() => {
     setInterestAmount('');
     setTotalToReceive('');
     setIsInstallment(false);
+    setInstallmentMode('numbered');
     setInstallmentsCount('');
     setDueDate('');
     setSelectedTempTxId(null);
+    setSelectedLoanId('');
+    setManualInstallmentNumber('');
     setAdjustmentDirection('Entrada');
     setReferenceMonth(format(new Date(), 'yyyy-MM'));
     setDate(format(new Date(), 'yyyy-MM-dd'));
@@ -2950,62 +3175,36 @@ React.useEffect(() => {
                   const person = loanStats.people.find(p => p.name === selectedPerson);
                   if (!person) return null;
 
-                  // Agrupa as movimentações da pessoa por empréstimo: cada
-                  // transação "Emprestado" inicia um novo grupo, e tudo que
-                  // vem depois dela (recebimentos, juros) pertence a esse
-                  // grupo, até o próximo "Emprestado" aparecer.
-                  const sortedPersonTx = [...person.transactions].sort((a, b) => a.date.localeCompare(b.date));
-                  type LoanGroup = {
-                    id: string;
-                    loan: Transaction | null;
-                    items: Transaction[];
-                    totalLent: number;
-                    totalPaid: number;
-                    installmentsCount: number;
-                    isSettled: boolean;
-                  };
-                  const loanGroups: LoanGroup[] = [];
-                  sortedPersonTx.forEach(t => {
-                    if (t.type === 'loan' && t.category === 'Emprestado') {
-                      loanGroups.push({
-                        id: t.id,
-                        loan: t,
-                        items: [t],
-                        totalLent: t.amount + (t.interestAmount || 0),
-                        totalPaid: 0,
-                        installmentsCount: t.installmentsCount || 0,
-                        isSettled: false
-                      });
-                    } else if (loanGroups.length > 0) {
-                      const current = loanGroups[loanGroups.length - 1];
-                      current.items.push(t);
-                      current.totalPaid += t.amount;
-                    } else {
-                      // Movimentação sem um "Emprestado" anterior (dado antigo) —
-                      // cria um grupo avulso para não perder a informação.
-                      loanGroups.push({
-                        id: `orphan-${t.id}`,
-                        loan: null,
-                        items: [t],
-                        totalLent: 0,
-                        totalPaid: t.amount,
-                        installmentsCount: 0,
-                        isSettled: false
-                      });
-                    }
-                  });
-                  loanGroups.forEach(g => {
-                    g.isSettled = g.totalLent > 0 && g.totalPaid >= g.totalLent - 0.01;
-                  });
-                  // Mais recente primeiro
-                  loanGroups.reverse();
+                  const loanGroups = buildPersonLoanGroups(selectedPerson);
 
                   const reliability = person.totalPaid > 0 
                     ? Math.round((person.onTimeCount / (person.onTimeCount + person.lateCount || 1)) * 100)
                     : null;
 
+                  const latestGroup = loanGroups[0];
+                  const latestGroupPending = latestGroup ? Math.max(0, latestGroup.totalLent - latestGroup.totalPaid) : 0;
+
                   return (
                     <div className="space-y-8">
+                      {/* Último empréstimo feito para esta pessoa */}
+                      {latestGroup?.loan && (
+                        <div className="bg-slate-900 rounded-3xl p-6 text-white shadow-xl shadow-slate-200">
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-3">
+                            Último Empréstimo • {format(parseISO(latestGroup.loan.date), "dd/MM/yyyy")}
+                          </p>
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-[10px] text-slate-400 uppercase font-bold">Valor Emprestado</p>
+                              <p className="text-2xl font-black">{formatCurrency(latestGroup.loan.amount)}</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-[10px] text-slate-400 uppercase font-bold">Falta Receber</p>
+                              <p className="text-2xl font-black text-amber-400">{formatCurrency(latestGroupPending)}</p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Summary Cards */}
                       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                         <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
@@ -3048,6 +3247,10 @@ React.useEffect(() => {
                           <div className="space-y-3">
                             {loanGroups.map((group) => {
                               const isExpanded = expandedLoanGroupId === group.id;
+                              const mode = group.loan?.installmentMode || 'numbered';
+                              const suggestion = getLoanInstallmentSuggestion(group);
+                              const payments = suggestion.payments;
+
                               return (
                                 <div key={group.id} className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
                                   <button
@@ -3089,37 +3292,114 @@ React.useEffect(() => {
                                   </button>
 
                                   {isExpanded && (
-                                    <div className="divide-y divide-slate-50 border-t border-slate-100">
-                                      {[...group.items].reverse().map((t) => (
-                                        <div key={t.id} className="p-4 flex justify-between items-center hover:bg-slate-50 transition-colors">
+                                    <div className="border-t border-slate-100">
+                                      {/* Resumo do empréstimo, no estilo da planilha: Data / Valor / Total a Receber */}
+                                      {group.loan && (
+                                        <div className="grid grid-cols-3 gap-2 p-4 bg-slate-50 border-b border-slate-100">
                                           <div>
-                                            <p className="font-bold text-slate-800 text-sm">{t.description || t.category}</p>
-                                            <div className="flex items-center gap-2 mt-1">
-                                              <span className={cn(
-                                                "text-[10px] font-bold uppercase px-1.5 py-0.5 rounded",
-                                                t.category === 'Emprestado' ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"
-                                              )}>
-                                                {t.category}
-                                              </span>
-                                              <span className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</span>
-                                              {t.dueDate && (
-                                                <span className="text-[10px] text-amber-600 font-bold">Vence: {format(parseISO(t.dueDate), "dd/MM/yy")}</span>
-                                              )}
-                                            </div>
+                                            <p className="text-[10px] text-slate-400 font-bold uppercase">Data</p>
+                                            <p className="text-sm font-bold text-slate-700">{format(parseISO(group.loan.date), "dd/MM/yyyy")}</p>
                                           </div>
-                                          <div className="text-right">
-                                            <p className={cn(
-                                              "font-black",
-                                              t.category === 'Emprestado' ? "text-rose-600" : "text-emerald-600"
-                                            )}>
-                                              {t.category === 'Emprestado' ? '-' : '+'} {formatCurrency(t.amount)}
-                                            </p>
-                                            {t.interestAmount && t.interestAmount > 0 && (
-                                              <p className="text-[10px] text-slate-400 font-bold">+ {formatCurrency(t.interestAmount)} juros</p>
-                                            )}
+                                          <div>
+                                            <p className="text-[10px] text-slate-400 font-bold uppercase">Valor</p>
+                                            <p className="text-sm font-bold text-slate-700">{formatCurrency(group.loan.amount)}</p>
+                                          </div>
+                                          <div>
+                                            <p className="text-[10px] text-slate-400 font-bold uppercase">Total a Receber</p>
+                                            <p className="text-sm font-bold text-slate-700">{formatCurrency(group.totalLent)}</p>
                                           </div>
                                         </div>
-                                      ))}
+                                      )}
+
+                                      {/* Parcelas, uma embaixo da outra: pagas e, na sequência, as que faltam */}
+                                      {group.installmentsCount > 0 ? (
+                                        (() => {
+                                          const installmentValue = group.installmentsCount > 0 ? group.totalLent / group.installmentsCount : 0;
+                                          const missingNumbers: number[] = [];
+                                          for (let n = 1; n <= group.installmentsCount; n++) {
+                                            if (!suggestion.coveredNumbers.has(n)) {
+                                              missingNumbers.push(n);
+                                            }
+                                          }
+                                          const labelFor = (num: number) => mode === 'monthly'
+                                            ? (LOAN_MONTH_NAMES[(num - 1) % 12] || `Parcela ${num}`)
+                                            : `Parcela ${num}`;
+                                          const paymentDisplayLabel = (t: Transaction, num: number) => {
+                                            if (t.installmentsCovered === 0) return `${labelFor(num)} (parcial)`;
+                                            if (t.installmentsCovered && t.installmentsCovered > 1) {
+                                              const startNum = Math.max(1, num - t.installmentsCovered + 1);
+                                              return mode === 'monthly'
+                                                ? `${labelFor(startNum)} – ${labelFor(num)}`
+                                                : `Parcelas ${startNum}-${num}`;
+                                            }
+                                            return labelFor(num);
+                                          };
+                                          return (
+                                            <div className="divide-y divide-slate-50">
+                                              {payments.map((t, idx) => {
+                                                const installmentNum = t.installmentNumber || (idx + 1);
+                                                return (
+                                                  <div key={t.id} className="p-3.5 flex justify-between items-center">
+                                                    <div>
+                                                      <p className="font-bold text-slate-700 text-sm">{paymentDisplayLabel(t, installmentNum)}</p>
+                                                      <p className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                                    </div>
+                                                    <p className="font-black text-emerald-600 text-sm">+ {formatCurrency(t.amount)}</p>
+                                                  </div>
+                                                );
+                                              })}
+                                              {missingNumbers.map(num => (
+                                                <div key={`missing-${num}`} className="p-3.5 flex justify-between items-center opacity-60">
+                                                  <div>
+                                                    <p className="font-bold text-slate-500 text-sm">{labelFor(num)}</p>
+                                                    <p className="text-[10px] text-slate-400">
+                                                      {suggestion.partialNumbers.has(num) ? 'Parcialmente paga' : 'Pendente'}
+                                                    </p>
+                                                  </div>
+                                                  <p className="font-black text-slate-400 text-sm">{formatCurrency(installmentValue)}</p>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          );
+                                        })()
+                                      ) : payments.length === 0 ? (
+                                        <p className="p-4 text-xs text-slate-400 text-center italic">Nenhuma parcela paga ainda.</p>
+                                      ) : (
+                                        <div className="divide-y divide-slate-50">
+                                          {payments.map((t, idx) => {
+                                            const installmentNum = t.installmentNumber || (idx + 1);
+                                            const label = mode === 'monthly'
+                                              ? (LOAN_MONTH_NAMES[(installmentNum - 1) % 12] || `Parcela ${installmentNum}`)
+                                              : `Parcela ${installmentNum}`;
+                                            return (
+                                              <div key={t.id} className="p-3.5 flex justify-between items-center">
+                                                <div>
+                                                  <p className="font-bold text-slate-700 text-sm">{label}</p>
+                                                  <p className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                                </div>
+                                                <p className="font-black text-emerald-600 text-sm">+ {formatCurrency(t.amount)}</p>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+
+                                      {/* Outras movimentações do grupo (juros avulso, etc.) */}
+                                      {group.items.some(t => t.type === 'loan' && t.category !== 'Emprestado' && t.category !== 'Recebimento') && (
+                                        <div className="divide-y divide-slate-50 border-t border-slate-100">
+                                          {group.items
+                                            .filter(t => t.type === 'loan' && t.category !== 'Emprestado' && t.category !== 'Recebimento')
+                                            .map(t => (
+                                              <div key={t.id} className="p-3.5 flex justify-between items-center">
+                                                <div>
+                                                  <p className="font-bold text-slate-700 text-sm">{t.description || t.category}</p>
+                                                  <p className="text-[10px] text-slate-400">{format(parseISO(t.date), "dd/MM/yyyy")}</p>
+                                                </div>
+                                                <p className="font-black text-emerald-600 text-sm">+ {formatCurrency(t.amount)}</p>
+                                              </div>
+                                            ))}
+                                        </div>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -3245,65 +3525,56 @@ React.useEffect(() => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                  {/* People with Pending Balances */}
-                  <div className="lg:col-span-2 space-y-4">
-                    <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                      <Users className="w-4 h-4" />
-                      Pessoas com Pendências
-                    </h3>
-                    <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
-                      <div className="divide-y divide-slate-50">
-                        {loanStats.people.length === 0 ? (
-                          <div className="p-12 text-center text-slate-400">
-                            <p>Nenhuma pessoa com pendência encontrada.</p>
-                          </div>
-                        ) : (
-                          loanStats.people.map((person) => (
-                            <div key={person.name} className="p-6 flex items-center justify-between hover:bg-slate-50 transition-colors">
-                              <div className="flex items-center gap-4">
-                                <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center font-bold text-slate-500 text-xl">
+                {(() => {
+                  const peopleWithPending = loanStats.people.filter(p => p.pending > 0.01);
+                  const cardColors = [
+                    { bg: 'bg-amber-50 hover:bg-amber-100', border: 'border-amber-100', text: 'text-amber-700', circle: 'bg-amber-200 text-amber-800' },
+                    { bg: 'bg-indigo-50 hover:bg-indigo-100', border: 'border-indigo-100', text: 'text-indigo-700', circle: 'bg-indigo-200 text-indigo-800' },
+                    { bg: 'bg-rose-50 hover:bg-rose-100', border: 'border-rose-100', text: 'text-rose-700', circle: 'bg-rose-200 text-rose-800' },
+                    { bg: 'bg-emerald-50 hover:bg-emerald-100', border: 'border-emerald-100', text: 'text-emerald-700', circle: 'bg-emerald-200 text-emerald-800' },
+                    { bg: 'bg-purple-50 hover:bg-purple-100', border: 'border-purple-100', text: 'text-purple-700', circle: 'bg-purple-200 text-purple-800' },
+                    { bg: 'bg-blue-50 hover:bg-blue-100', border: 'border-blue-100', text: 'text-blue-700', circle: 'bg-blue-200 text-blue-800' },
+                  ];
+                  return (
+                    <div className="space-y-4">
+                      <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                        <Users className="w-4 h-4" />
+                        Pessoas com Pendências
+                      </h3>
+                      {peopleWithPending.length === 0 ? (
+                        <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-12 text-center text-slate-400">
+                          <p>Nenhuma pessoa com pendência encontrada.</p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                          {peopleWithPending.map((person, idx) => {
+                            const colors = cardColors[idx % cardColors.length];
+                            return (
+                              <button
+                                key={person.name}
+                                onClick={() => setSelectedPerson(person.name)}
+                                className={cn(
+                                  "flex flex-col items-center justify-center gap-2 p-6 rounded-2xl transition-all border group",
+                                  colors.bg, colors.border, colors.text
+                                )}
+                              >
+                                <div className={cn("w-10 h-10 rounded-full flex items-center justify-center font-black text-sm group-hover:scale-110 transition-transform", colors.circle)}>
                                   {person.name.charAt(0).toUpperCase()}
                                 </div>
-                                <div>
-                                  <p className="font-bold text-slate-800 text-lg">{person.name}</p>
-                                  <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">Saldo Devedor</p>
-                                </div>
-                              </div>
-                              <div className="text-right">
-                                <p className={cn(
-                                  "text-xl font-black",
-                                  person.pending > 0 ? "text-rose-600" : "text-emerald-600"
-                                )}>
-                                  {formatCurrency(person.pending)}
-                                </p>
-                                <div className="flex flex-col items-end gap-1">
-                                  <button 
-                                    onClick={() => {
-                                      setPersonName(person.name);
-                                      openModal('loan');
-                                    }}
-                                    className="text-[10px] font-bold text-indigo-600 uppercase hover:underline"
-                                  >
-                                    Novo Lançamento
-                                  </button>
-                                  <button 
-                                    onClick={() => setSelectedPerson(person.name)}
-                                    className="text-[10px] font-bold text-slate-400 uppercase hover:text-slate-600"
-                                  >
-                                    Ver Detalhes
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
+                                <span className="font-bold text-sm truncate max-w-full">{person.name}</span>
+                                <span className="font-black text-base">{formatCurrency(person.pending)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  );
+                })()}
 
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                   {/* Recent Loan Transactions */}
-                  <div className="space-y-4">
+                  <div className="lg:col-span-3 space-y-4">
                     <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
                       <History className="w-4 h-4" />
                       Últimos Lançamentos
@@ -5592,19 +5863,236 @@ React.useEffect(() => {
 
                 {/* Person Name - Only for Loan or Earning:Empréstimo */}
                 {(modalType === 'loan' || (modalType === 'earning' && category === 'Empréstimo')) && (
-                  <div className="space-y-1">
-                    <label className="text-sm font-semibold text-slate-600">Nome da Pessoa</label>
-                    <div className="relative">
-                      <Users className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
-                      <input 
-                        type="text" 
-                        required
-                        value={personName}
-                        onChange={(e) => setPersonName(e.target.value)}
-                        placeholder="Nome da pessoa"
-                        className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
-                      />
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-sm font-semibold text-slate-600">Nome da Pessoa</label>
+                      <div className="relative">
+                        <Users className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                        <input 
+                          type="text" 
+                          required
+                          list="loan-people-options"
+                          value={personName}
+                          onChange={(e) => {
+                            setPersonName(e.target.value);
+                            if (!editingId) {
+                              setSelectedLoanId('');
+                              setManualInstallmentNumber('');
+                            }
+                          }}
+                          placeholder="Nome da pessoa"
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                        />
+                        <datalist id="loan-people-options">
+                          {loanStats.people.map(p => (
+                            <option key={p.name} value={p.name} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      {modalType === 'loan' && category === 'Recebimento' && !personName.trim() && loanStats.people.some(p => p.pending > 0.01) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {loanStats.people
+                            .filter(p => p.pending > 0.01)
+                            .slice(0, 6)
+                            .map(p => (
+                              <button
+                                key={p.name}
+                                type="button"
+                                onClick={() => {
+                                  setPersonName(p.name);
+                                  if (!editingId) {
+                                    setSelectedLoanId('');
+                                    setManualInstallmentNumber('');
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold transition-colors"
+                              >
+                                {p.name} ({formatCurrency(p.pending)})
+                              </button>
+                            ))}
+                        </div>
+                      )}
                     </div>
+
+                    {/* Últimos empréstimos e indicação de parcela - Only for Loan (Recebimento) */}
+                    {modalType === 'loan' && category === 'Recebimento' && personName.trim() && (
+                      <div className="space-y-3 p-3.5 bg-amber-50/60 border border-amber-200/80 rounded-2xl">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
+                            <HandCoins className="w-4 h-4 text-amber-600" />
+                            Empréstimos de {personName.trim()}
+                          </span>
+                          {modalPersonLoans.length > 0 && (
+                            <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                              Escolha qual saldo abater
+                            </span>
+                          )}
+                        </div>
+
+                        {modalPersonLoans.length === 0 ? (
+                          <p className="text-xs text-slate-500 italic">
+                            Nenhum empréstimo registrado ainda para este nome.
+                          </p>
+                        ) : (
+                          <>
+                            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                              {modalPersonLoans.map((group) => {
+                                if (!group.loan) return null;
+                                const isSelected = selectedLoanId === group.id;
+                                const sug = getLoanInstallmentSuggestion(group);
+                                return (
+                                  <button
+                                    key={group.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedLoanId(group.id);
+                                      setManualInstallmentNumber(String(sug.suggestedNumber));
+                                    }}
+                                    className={cn(
+                                      "w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2",
+                                      isSelected
+                                        ? "bg-white border-amber-500 ring-2 ring-amber-400/30 shadow-sm"
+                                        : group.isSettled
+                                          ? "bg-white/60 border-slate-200/70 opacity-70 hover:opacity-100"
+                                          : "bg-white/90 border-amber-200/70 hover:border-amber-400"
+                                    )}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="font-bold text-slate-800 text-xs">
+                                          {formatCurrency(group.loan.amount)}
+                                        </span>
+                                        <span className="text-[10px] text-slate-400">
+                                          • {format(parseISO(group.loan.date), "dd/MM/yyyy")}
+                                        </span>
+                                        {group.isSettled ? (
+                                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600">
+                                            Quitado
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
+                                            Em aberto
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[10px] text-slate-500 mt-0.5">
+                                        Total: {formatCurrency(group.totalLent)} • Pago: {formatCurrency(group.totalPaid)}
+                                        {group.installmentsCount > 0 && ` • ${sug.coveredNumbers.size}/${group.installmentsCount} parc.`}
+                                      </p>
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      <p className={cn(
+                                        "text-xs font-black",
+                                        group.isSettled ? "text-emerald-600" : "text-rose-600"
+                                      )}>
+                                        {group.isSettled ? 'R$ 0,00' : `Falta ${formatCurrency(group.pending)}`}
+                                      </p>
+                                      {isSelected && (
+                                        <span className="text-[10px] font-bold text-amber-600">Selecionado ✓</span>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {(() => {
+                              const activeGroup = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
+                              if (!activeGroup) return null;
+                              const sug = getLoanInstallmentSuggestion(activeGroup);
+                              const maxOptions = activeGroup.installmentsCount > 0
+                                ? Math.max(activeGroup.installmentsCount, parseInt(manualInstallmentNumber, 10) || 0)
+                                : 0;
+
+                              return (
+                                <div className="pt-2 border-t border-amber-200/70 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <label className="text-xs font-bold text-slate-700">
+                                      Número da Parcela
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => setManualInstallmentNumber(String(sug.suggestedNumber))}
+                                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors flex items-center gap-1"
+                                      title="Usar parcela indicada pelo app"
+                                    >
+                                      <span>Indicação do app:</span>
+                                      <strong>{sug.formatInstallmentLabel(sug.suggestedNumber)}</strong>
+                                    </button>
+                                  </div>
+
+                                  {activeGroup.installmentsCount > 0 ? (
+                                    <select
+                                      value={manualInstallmentNumber || String(sug.suggestedNumber)}
+                                      onChange={(e) => setManualInstallmentNumber(e.target.value)}
+                                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                      {Array.from({ length: maxOptions }, (_, idx) => {
+                                        const num = idx + 1;
+                                        const isPaid = sug.coveredNumbers.has(num);
+                                        const isPartial = sug.partialNumbers.has(num) && !isPaid;
+                                        const isSuggested = num === sug.suggestedNumber;
+                                        const statusParts: string[] = [];
+                                        if (isSuggested) statusParts.push('Indicação do app');
+                                        if (isPaid) statusParts.push('Paga');
+                                        else if (isPartial) statusParts.push('Parcial');
+                                        return (
+                                          <option key={num} value={String(num)}>
+                                            {sug.formatInstallmentLabel(num)}
+                                            {statusParts.length > 0 ? ` — ${statusParts.join(' • ')}` : ''}
+                                          </option>
+                                        );
+                                      })}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      inputMode="numeric"
+                                      value={manualInstallmentNumber}
+                                      onChange={(e) => setManualInstallmentNumber(e.target.value)}
+                                      placeholder={`Sugerida: ${sug.suggestedNumber}`}
+                                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                                    />
+                                  )}
+
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                    <span className="text-slate-600">
+                                      {activeGroup.installmentsCount > 0
+                                        ? sug.isPartialInProgress
+                                          ? <>Restante da parcela: <strong>{formatCurrency(sug.suggestedAmount)}</strong></>
+                                          : <>Valor da parcela: <strong>{formatCurrency(sug.installmentValue)}</strong></>
+                                        : <>Saldo pendente: <strong>{formatCurrency(activeGroup.pending)}</strong></>}
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {activeGroup.installmentsCount > 0 && sug.suggestedAmount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAmount(sug.suggestedAmount.toFixed(2))}
+                                          className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] transition-colors"
+                                        >
+                                          Usar {formatCurrency(sug.suggestedAmount)}
+                                        </button>
+                                      )}
+                                      {activeGroup.pending > 0.01 && Math.abs(activeGroup.pending - sug.suggestedAmount) > 0.01 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAmount(activeGroup.pending.toFixed(2))}
+                                          className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition-colors"
+                                        >
+                                          Quitar ({formatCurrency(activeGroup.pending)})
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -5678,18 +6166,55 @@ React.useEffect(() => {
                     </div>
 
                     {isInstallment && (
-                      <div className="space-y-1">
-                        <label className="text-sm font-semibold text-slate-600">Quantas parcelas?</label>
-                        <input 
-                          type="number" 
-                          inputMode="numeric"
-                          required
-                          value={installmentsCount}
-                          onChange={(e) => setInstallmentsCount(e.target.value)}
-                          placeholder="Ex: 10"
-                          className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
-                        />
-                      </div>
+                      <>
+                        <div className="space-y-1">
+                          <label className="text-sm font-semibold text-slate-600">Quantas parcelas?</label>
+                          <input 
+                            type="number" 
+                            inputMode="numeric"
+                            required
+                            value={installmentsCount}
+                            onChange={(e) => setInstallmentsCount(e.target.value)}
+                            placeholder="Ex: 10"
+                            className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-sm font-semibold text-slate-600">Como numerar as parcelas?</label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInstallmentMode('numbered')}
+                              className={cn(
+                                "py-3 rounded-xl border text-sm font-bold transition-all",
+                                installmentMode === 'numbered'
+                                  ? "bg-indigo-50 border-indigo-200 text-indigo-700"
+                                  : "border-slate-200 text-slate-500"
+                              )}
+                            >
+                              Parcela 1, 2, 3...
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInstallmentMode('monthly')}
+                              className={cn(
+                                "py-3 rounded-xl border text-sm font-bold transition-all",
+                                installmentMode === 'monthly'
+                                  ? "bg-indigo-50 border-indigo-200 text-indigo-700"
+                                  : "border-slate-200 text-slate-500"
+                              )}
+                            >
+                              Mensal fixo
+                            </button>
+                          </div>
+                          <p className="text-xs text-slate-400">
+                            {installmentMode === 'monthly'
+                              ? 'As parcelas vão aparecer com o nome do mês (Janeiro, Fevereiro...) em vez de número.'
+                              : 'As parcelas vão aparecer numeradas (Parcela 1, 2, 3...).'}
+                          </p>
+                        </div>
+                      </>
                     )}
 
                     <div className="space-y-1">

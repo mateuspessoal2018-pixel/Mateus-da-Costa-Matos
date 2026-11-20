@@ -51,6 +51,8 @@ export interface Transaction {
   installmentsCount?: number;
   installmentNumber?: number;
   installmentsCovered?: number;
+  installmentMode?: 'numbered' | 'monthly';
+  loanId?: string;
   dueDate?: string;
   referenceMonth?: string;
   isReturned?: boolean;
