@@ -2856,12 +2856,39 @@ React.useEffect(() => {
                   )}
                 </div>
 
-                <button 
-                  onClick={() => setActiveView('dashboard')}
-                  className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
-                >
-                  Voltar ao Início
-                </button>
+                <div className="flex items-center gap-3">
+                  {transactions.length > 0 && (
+                    <button
+                      onClick={() => {
+                        setConfirmModalState({
+                          isOpen: true,
+                          title: 'Limpar Todo o Histórico',
+                          message: `Tem certeza que deseja apagar todos os ${transactions.length} lançamentos do histórico? Esta ação não pode ser desfeita (faça um backup antes se desejar guardar seus dados).`,
+                          confirmText: 'Sim, Limpar Tudo',
+                          variant: 'danger',
+                          onConfirm: () => {
+                            const txIds = new Set(transactions.map(t => t.id));
+                            setTransactions([]);
+                            setCardInvoicePayments(prev => prev.filter(p => !p.transactionId || !txIds.has(p.transactionId)));
+                            setHistoryPage(1);
+                            setConfirmModalState(null);
+                          }
+                        });
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Limpar Histórico</span>
+                    </button>
+                  )}
+
+                  <button 
+                    onClick={() => setActiveView('dashboard')}
+                    className="text-sm font-medium text-indigo-600 hover:text-indigo-700"
+                  >
+                    Voltar ao Início
+                  </button>
+                </div>
               </div>
               
               <div className="divide-y divide-slate-50">
