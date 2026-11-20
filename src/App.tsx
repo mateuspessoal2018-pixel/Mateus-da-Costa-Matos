@@ -1149,6 +1149,8 @@ React.useEffect(() => {
   const [adjustmentDirection, setAdjustmentDirection] = useState<'Entrada' | 'Saída'>('Entrada');
   const [selectedLoanId, setSelectedLoanId] = useState<string>('');
   const [manualInstallmentNumber, setManualInstallmentNumber] = useState<string>('');
+  const [isMultiLoanMode, setIsMultiLoanMode] = useState(false);
+  const [selectedLoanIds, setSelectedLoanIds] = useState<string[]>([]);
 
   const formatCurrencyInput = (value: string | number) => {
     if (value === undefined || value === null || value === '') return '';
@@ -1454,6 +1456,49 @@ React.useEffect(() => {
       setManualInstallmentNumber(String(sug.suggestedNumber));
     }
   }, [isModalOpen, modalType, category, modalPersonLoans, selectedLoanId, editingId]);
+
+  React.useEffect(() => {
+    if (!isMultiLoanMode) return;
+    if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento' || editingId || modalPersonLoans.length <= 1) {
+      setIsMultiLoanMode(false);
+      setSelectedLoanIds([]);
+      return;
+    }
+    const entered = parseFloat(amount) || 0;
+    const primaryLoan = (selectedLoanIds[0] && modalPersonLoans.find(g => g.id === selectedLoanIds[0]))
+      || modalPersonLoans.find(g => g.id === selectedLoanId)
+      || modalPersonLoans[0];
+    if (!primaryLoan || entered <= primaryLoan.pending + 0.01) {
+      setIsMultiLoanMode(false);
+      setSelectedLoanIds([]);
+    }
+  }, [amount, isMultiLoanMode, isModalOpen, modalType, category, editingId, modalPersonLoans, selectedLoanId, selectedLoanIds]);
+
+  const multiLoanAllocations = useMemo(() => {
+    if (!isMultiLoanMode || selectedLoanIds.length === 0) return [];
+    let remaining = parseFloat(amount) || 0;
+    const activeLoans = selectedLoanIds
+      .map(id => modalPersonLoans.find(g => g.id === id))
+      .filter((g): g is LoanGroup => Boolean(g));
+
+    return activeLoans.map((group, idx) => {
+      const isLast = idx === activeLoans.length - 1;
+      const rawAllocated = remaining <= 0.001
+        ? 0
+        : isLast
+          ? remaining
+          : Math.min(remaining, Math.max(0, group.pending));
+      const allocated = Math.round(rawAllocated * 100) / 100;
+      remaining = Math.max(0, Math.round((remaining - allocated) * 100) / 100);
+      const newPending = Math.max(0, Math.round((group.pending - allocated) * 100) / 100);
+      return {
+        group,
+        allocated,
+        newPending,
+        willSettle: allocated >= group.pending - 0.01
+      };
+    });
+  }, [isMultiLoanMode, selectedLoanIds, modalPersonLoans, amount]);
 
   const today = new Date();
 
@@ -2027,6 +2072,8 @@ React.useEffect(() => {
     setInstallmentMode(t.installmentMode || 'numbered');
     setSelectedLoanId(t.loanId || '');
     setManualInstallmentNumber(t.installmentNumber ? t.installmentNumber.toString() : '');
+    setIsMultiLoanMode(false);
+    setSelectedLoanIds([]);
     setDueDate(t.dueDate || '');
     setIsModalOpen(true);
   };
@@ -2049,6 +2096,9 @@ React.useEffect(() => {
   const handleAddTransaction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalType || !amount) return;
+    if (!editingId && modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0) {
+      return;
+    }
 
     const isInvestment = modalType === 'investment';
     const isInvestOp = isInvestment && (category === 'Investimento' || !category);
@@ -2089,9 +2139,15 @@ React.useEffect(() => {
 
     const activeTxId = editingId || crypto.randomUUID();
 
-    const computeRepaymentInstallmentMeta = (paymentAmount: number, excludeId?: string | null) => {
+    const computeRepaymentInstallmentMeta = (
+      paymentAmount: number,
+      excludeId?: string | null,
+      overrideLoanId?: string,
+      useManualNumber: boolean = true
+    ) => {
       const personGroups = buildPersonLoanGroups(personName, excludeId).filter(g => g.loan !== null);
-      const targetGroup = (selectedLoanId ? personGroups.find(g => g.id === selectedLoanId) : undefined)
+      const effectiveLoanId = overrideLoanId || selectedLoanId;
+      const targetGroup = (effectiveLoanId ? personGroups.find(g => g.id === effectiveLoanId) : undefined)
         || personGroups.find(g => !g.isSettled)
         || personGroups[0];
 
@@ -2100,7 +2156,7 @@ React.useEffect(() => {
         ? targetGroup.items.filter(t => t.type === 'loan' && t.category === 'Recebimento')
         : [];
       const suggestion = targetGroup ? getLoanInstallmentSuggestion(targetGroup) : null;
-      const parsedManual = parseInt(manualInstallmentNumber, 10);
+      const parsedManual = useManualNumber ? parseInt(manualInstallmentNumber, 10) : NaN;
       const chosenNum = Number.isFinite(parsedManual) && parsedManual >= 1
         ? parsedManual
         : (suggestion?.suggestedNumber || (targetPayments.length + 1));
@@ -2151,6 +2207,32 @@ React.useEffect(() => {
         updatedData = { ...updatedData, ...meta };
       }
       setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...updatedData } : t));
+    } else if (modalType === 'loan' && category === 'Recebimento' && personName && isMultiLoanMode && multiLoanAllocations.length > 0) {
+      const allocationsToSave = multiLoanAllocations.filter(a => a.allocated > 0.001);
+      if (allocationsToSave.length > 0) {
+        setTransactions(prev => {
+          let next = prev;
+          allocationsToSave.forEach((alloc) => {
+            const meta = computeRepaymentInstallmentMeta(
+              alloc.allocated,
+              null,
+              alloc.group.id,
+              allocationsToSave.length === 1
+            );
+            const splitTx: Transaction = {
+              id: crypto.randomUUID(),
+              type: modalType,
+              ...transactionData,
+              amount: alloc.allocated,
+              loanId: meta.loanId,
+              installmentNumber: meta.installmentNumber,
+              installmentsCovered: meta.installmentsCovered,
+            } as Transaction;
+            next = insertTransactionSorted(next, splitTx);
+          });
+          return next;
+        });
+      }
     } else {
       const newTransaction: Transaction = {
         id: activeTxId,
@@ -2237,6 +2319,8 @@ React.useEffect(() => {
     setSelectedTempTxId(null);
     setSelectedLoanId('');
     setManualInstallmentNumber('');
+    setIsMultiLoanMode(false);
+    setSelectedLoanIds([]);
     setAdjustmentDirection('Entrada');
     setReferenceMonth(format(new Date(), 'yyyy-MM'));
     setDate(format(new Date(), 'yyyy-MM-dd'));
@@ -5990,6 +6074,8 @@ React.useEffect(() => {
                             if (!editingId) {
                               setSelectedLoanId('');
                               setManualInstallmentNumber('');
+                              setIsMultiLoanMode(false);
+                              setSelectedLoanIds([]);
                             }
                           }}
                           placeholder="Nome da pessoa"
@@ -6019,6 +6105,8 @@ React.useEffect(() => {
                                   if (!editingId) {
                                     setSelectedLoanId('');
                                     setManualInstallmentNumber('');
+                                    setIsMultiLoanMode(false);
+                                    setSelectedLoanIds([]);
                                   }
                                 }}
                                 className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold transition-colors"
@@ -6033,14 +6121,14 @@ React.useEffect(() => {
                     {/* Últimos empréstimos e indicação de parcela - Only for Loan (Recebimento) */}
                     {modalType === 'loan' && category === 'Recebimento' && personName.trim() && (
                       <div className="space-y-3 p-3.5 bg-amber-50/60 border border-amber-200/80 rounded-2xl">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
                             <HandCoins className="w-4 h-4 text-amber-600" />
                             Empréstimos de {personName.trim()}
                           </span>
                           {modalPersonLoans.length > 0 && (
                             <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
-                              Escolha qual saldo abater
+                              {isMultiLoanMode ? 'Selecione vários para abater' : 'Escolha qual saldo abater'}
                             </span>
                           )}
                         </div>
@@ -6051,50 +6139,123 @@ React.useEffect(() => {
                           </p>
                         ) : (
                           <>
+                            {(() => {
+                              const enteredVal = parseFloat(amount) || 0;
+                              const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
+                              const canUseMulti = !editingId && modalPersonLoans.length > 1 && activeSingle && enteredVal > activeSingle.pending + 0.01;
+                              if (!canUseMulti) return null;
+                              return (
+                                <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-[11px] font-bold text-indigo-900">
+                                      Valor acima do saldo deste empréstimo ({formatCurrency(activeSingle.pending)})
+                                    </p>
+                                    <p className="text-[10px] text-indigo-700">
+                                      {isMultiLoanMode
+                                        ? 'Marque abaixo os empréstimos na ordem em que deseja abater.'
+                                        : 'Libere a seleção múltipla para abater em mais de um empréstimo.'}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!isMultiLoanMode) {
+                                        setIsMultiLoanMode(true);
+                                        setSelectedLoanIds(activeSingle ? [activeSingle.id] : []);
+                                      } else {
+                                        setIsMultiLoanMode(false);
+                                        if (selectedLoanIds[0]) setSelectedLoanId(selectedLoanIds[0]);
+                                        setSelectedLoanIds([]);
+                                      }
+                                    }}
+                                    className={cn(
+                                      "shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors border",
+                                      isMultiLoanMode
+                                        ? "bg-indigo-600 text-white border-indigo-600"
+                                        : "bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-100"
+                                    )}
+                                  >
+                                    {isMultiLoanMode ? 'Usar 1 só' : 'Selecionar vários'}
+                                  </button>
+                                </div>
+                              );
+                            })()}
+
                             <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                               {modalPersonLoans.map((group) => {
                                 if (!group.loan) return null;
-                                const isSelected = selectedLoanId === group.id;
+                                const multiIndex = selectedLoanIds.indexOf(group.id);
+                                const isSelected = isMultiLoanMode ? multiIndex !== -1 : selectedLoanId === group.id;
+                                const allocInfo = isMultiLoanMode
+                                  ? multiLoanAllocations.find(a => a.group.id === group.id)
+                                  : undefined;
                                 const sug = getLoanInstallmentSuggestion(group);
                                 return (
                                   <button
                                     key={group.id}
                                     type="button"
                                     onClick={() => {
-                                      setSelectedLoanId(group.id);
-                                      setManualInstallmentNumber(String(sug.suggestedNumber));
+                                      if (isMultiLoanMode) {
+                                        setSelectedLoanIds(prev =>
+                                          prev.includes(group.id)
+                                            ? prev.filter(id => id !== group.id)
+                                            : [...prev, group.id]
+                                        );
+                                      } else {
+                                        setSelectedLoanId(group.id);
+                                        setManualInstallmentNumber(String(sug.suggestedNumber));
+                                      }
                                     }}
                                     className={cn(
                                       "w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2",
                                       isSelected
-                                        ? "bg-white border-amber-500 ring-2 ring-amber-400/30 shadow-sm"
+                                        ? isMultiLoanMode
+                                          ? "bg-white border-indigo-500 ring-2 ring-indigo-400/25 shadow-sm"
+                                          : "bg-white border-amber-500 ring-2 ring-amber-400/30 shadow-sm"
                                         : group.isSettled
                                           ? "bg-white/60 border-slate-200/70 opacity-70 hover:opacity-100"
                                           : "bg-white/90 border-amber-200/70 hover:border-amber-400"
                                     )}
                                   >
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1.5 flex-wrap">
-                                        <span className="font-bold text-slate-800 text-xs">
-                                          {formatCurrency(group.loan.amount)}
+                                    <div className="flex items-start gap-2.5 min-w-0">
+                                      {isMultiLoanMode && (
+                                        <span className={cn(
+                                          "mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center text-[10px] font-black shrink-0",
+                                          isSelected
+                                            ? "bg-indigo-600 border-indigo-600 text-white"
+                                            : "bg-white border-slate-300 text-slate-400"
+                                        )}>
+                                          {isSelected ? `${multiIndex + 1}º` : ''}
                                         </span>
-                                        <span className="text-[10px] text-slate-400">
-                                          • {format(parseISO(group.loan.date), "dd/MM/yyyy")}
-                                        </span>
-                                        {group.isSettled ? (
-                                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600">
-                                            Quitado
+                                      )}
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="font-bold text-slate-800 text-xs">
+                                            {formatCurrency(group.loan.amount)}
                                           </span>
-                                        ) : (
-                                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
-                                            Em aberto
+                                          <span className="text-[10px] text-slate-400">
+                                            • {format(parseISO(group.loan.date), "dd/MM/yyyy")}
                                           </span>
+                                          {group.isSettled ? (
+                                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600">
+                                              Quitado
+                                            </span>
+                                          ) : (
+                                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
+                                              Em aberto
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-[10px] text-slate-500 mt-0.5">
+                                          Total: {formatCurrency(group.totalLent)} • Pago: {formatCurrency(group.totalPaid)}
+                                          {group.installmentsCount > 0 && ` • ${sug.coveredNumbers.size}/${group.installmentsCount} parc.`}
+                                        </p>
+                                        {allocInfo && allocInfo.allocated > 0 && (
+                                          <p className="text-[10px] font-bold text-indigo-700 mt-1">
+                                            Abate {formatCurrency(allocInfo.allocated)} • {allocInfo.willSettle ? 'Quita este empréstimo' : `Restará ${formatCurrency(allocInfo.newPending)}`}
+                                          </p>
                                         )}
                                       </div>
-                                      <p className="text-[10px] text-slate-500 mt-0.5">
-                                        Total: {formatCurrency(group.totalLent)} • Pago: {formatCurrency(group.totalPaid)}
-                                        {group.installmentsCount > 0 && ` • ${sug.coveredNumbers.size}/${group.installmentsCount} parc.`}
-                                      </p>
                                     </div>
                                     <div className="text-right shrink-0">
                                       <p className={cn(
@@ -6103,7 +6264,7 @@ React.useEffect(() => {
                                       )}>
                                         {group.isSettled ? 'R$ 0,00' : `Falta ${formatCurrency(group.pending)}`}
                                       </p>
-                                      {isSelected && (
+                                      {isSelected && !isMultiLoanMode && (
                                         <span className="text-[10px] font-bold text-amber-600">Selecionado ✓</span>
                                       )}
                                     </div>
@@ -6112,7 +6273,46 @@ React.useEffect(() => {
                               })}
                             </div>
 
-                            {(() => {
+                            {isMultiLoanMode ? (() => {
+                              const enteredVal = parseFloat(amount) || 0;
+                              const totalSelectedPending = selectedLoanIds.reduce((sum, id) => {
+                                const g = modalPersonLoans.find(item => item.id === id);
+                                return sum + (g ? g.pending : 0);
+                              }, 0);
+                              const allOpenPending = modalPersonLoans.reduce((sum, g) => sum + g.pending, 0);
+                              return (
+                                <div className="pt-2 border-t border-amber-200/70 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                    <span className="text-slate-600">
+                                      Selecionados ({selectedLoanIds.length}): <strong className="text-slate-800">{formatCurrency(totalSelectedPending)}</strong>
+                                    </span>
+                                    <span className="text-indigo-700 font-bold">
+                                      Recebimento: {formatCurrency(enteredVal)}
+                                    </span>
+                                  </div>
+                                  {selectedLoanIds.length === 0 ? (
+                                    <p className="text-[11px] font-bold text-rose-600">
+                                      Selecione pelo menos 1 empréstimo acima para abater.
+                                    </p>
+                                  ) : enteredVal > totalSelectedPending + 0.01 && selectedLoanIds.length < modalPersonLoans.length ? (
+                                    <p className="text-[11px] text-amber-800 font-medium">
+                                      Faltam <strong>{formatCurrency(enteredVal - totalSelectedPending)}</strong> para cobrir o valor total — marque outro empréstimo acima (ou o excedente irá para o último selecionado).
+                                    </p>
+                                  ) : null}
+                                  {allOpenPending > 0 && Math.abs(enteredVal - totalSelectedPending) > 0.01 && selectedLoanIds.length > 0 && (
+                                    <div className="flex justify-end">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAmount(totalSelectedPending.toFixed(2))}
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition-colors"
+                                      >
+                                        Ajustar valor para {formatCurrency(totalSelectedPending)}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })() : (() => {
                               const activeGroup = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
                               if (!activeGroup) return null;
                               const sug = getLoanInstallmentSuggestion(activeGroup);
@@ -6235,6 +6435,28 @@ React.useEffect(() => {
                       * Este lançamento registra apenas o lucro do juros. O saldo devedor principal da pessoa não será reduzido.
                     </p>
                   )}
+                  {!editingId && modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && !isMultiLoanMode && (() => {
+                    const enteredVal = parseFloat(amount) || 0;
+                    const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
+                    if (!activeSingle || enteredVal <= activeSingle.pending + 0.01) return null;
+                    return (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 p-2 rounded-xl bg-indigo-50 border border-indigo-200">
+                        <span className="text-[11px] font-medium text-indigo-800">
+                          Valor excede o empréstimo selecionado ({formatCurrency(activeSingle.pending)}).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMultiLoanMode(true);
+                            setSelectedLoanIds([activeSingle.id]);
+                          }}
+                          className="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold transition-colors"
+                        >
+                          Abater em mais empréstimos
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Interest and Total - Only for Loan (Emprestado) */}
@@ -6362,8 +6584,9 @@ React.useEffect(() => {
 
                 <button 
                   type="submit"
+                  disabled={!editingId && modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0}
                   className={cn(
-                    "w-full py-4 rounded-2xl font-bold text-white shadow-lg transition-all active:scale-[0.98] mt-4",
+                    "w-full py-4 rounded-2xl font-bold text-white shadow-lg transition-all active:scale-[0.98] mt-4 disabled:opacity-50 disabled:cursor-not-allowed",
                     modalType === 'earning' ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-200" :
                     modalType === 'expense' ? "bg-rose-500 hover:bg-rose-600 shadow-rose-200" :
                     modalType === 'loan' ? "bg-amber-500 hover:bg-amber-600 shadow-amber-200" :
