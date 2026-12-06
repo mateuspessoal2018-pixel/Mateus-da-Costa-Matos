@@ -7,6 +7,9 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
   return {
+    // Publicado em https://<usuario>.github.io/Mateus-da-Costa-Matos/,
+    // então os caminhos dos arquivos precisam desse prefixo.
+    base: '/Mateus-da-Costa-Matos/',
     plugins: [
       react(), 
       tailwindcss(),
