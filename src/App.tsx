@@ -68,6 +68,15 @@ function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+// Converte um texto digitado em número, usando o fallback somente quando
+// o texto não é um número válido (vazio, inválido etc). Diferente de
+// `parseFloat(texto) || fallback`, não descarta o valor quando o usuário
+// digita 0 de propósito, já que 0 é "falsy" em JavaScript.
+function parseNum(text: string, fallback: number): number {
+  const parsed = parseFloat(text);
+  return isNaN(parsed) ? fallback : parsed;
+}
+
 interface ErrorBoundaryProps {
   children: React.ReactNode;
 }
@@ -855,7 +864,7 @@ React.useEffect(() => {
     e.preventDefault();
     if (!cardName) return;
 
-    const numLimit = parseFloat(cardLimit) || 0;
+    const numLimit = parseNum(cardLimit, 0);
     const closing = parseInt(cardClosingDay, 10) || 25;
     const due = parseInt(cardDueDay, 10) || 5;
 
@@ -985,7 +994,7 @@ React.useEffect(() => {
     const targetCardId = selectedCardId || creditCards[0]?.id;
     if (!targetCardId || !cardPurchaseDescription || !cardPurchaseAmount) return;
 
-    const numAmount = parseFloat(cardPurchaseAmount) || 0;
+    const numAmount = parseNum(cardPurchaseAmount, 0);
     const numInstallments = parseInt(cardPurchaseInstallments, 10) || 1;
 
     if (editingCardPurchaseId) {
@@ -1063,7 +1072,7 @@ React.useEffect(() => {
     if (e) e.preventDefault();
     if (!payInvoiceCard || !payInvoiceMonth) return;
 
-    const paidAmountNum = parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount;
+    const paidAmountNum = parseNum(payInvoiceCustomAmount, payInvoiceTotalAmount);
     if (paidAmountNum <= 0) return;
 
     const payId = `pay-${Date.now()}`;
@@ -1175,8 +1184,8 @@ React.useEffect(() => {
 
   React.useEffect(() => {
     if (modalType === 'loan') {
-      const p = parseFloat(amount) || 0;
-      const i = parseFloat(interestAmount) || 0;
+      const p = parseNum(amount, 0);
+      const i = parseNum(interestAmount, 0);
       setTotalToReceive((p + i).toString());
     }
   }, [amount, interestAmount, modalType]);
@@ -1464,7 +1473,7 @@ React.useEffect(() => {
       setSelectedLoanIds([]);
       return;
     }
-    const entered = parseFloat(amount) || 0;
+    const entered = parseNum(amount, 0);
     const primaryLoan = (selectedLoanIds[0] && modalPersonLoans.find(g => g.id === selectedLoanIds[0]))
       || modalPersonLoans.find(g => g.id === selectedLoanId)
       || modalPersonLoans[0];
@@ -1476,7 +1485,7 @@ React.useEffect(() => {
 
   const multiLoanAllocations = useMemo(() => {
     if (!isMultiLoanMode || selectedLoanIds.length === 0) return [];
-    let remaining = parseFloat(amount) || 0;
+    let remaining = parseNum(amount, 0);
     const activeLoans = selectedLoanIds
       .map(id => modalPersonLoans.find(g => g.id === id))
       .filter((g): g is LoanGroup => Boolean(g));
@@ -2137,8 +2146,8 @@ React.useEffect(() => {
       category: isInvestment ? (isInvestOp ? 'Investimento' : 'ResgateInvest') : category || undefined,
       subCategory: isInvestment ? (subCategory || 'Outros') : subCategory || undefined,
       personName: (modalType === 'loan' || (modalType === 'earning' && category === 'Empréstimo')) ? personName : undefined,
-      interestAmount: modalType === 'loan' ? parseFloat(interestAmount) || 0 : undefined,
-      totalToReceive: modalType === 'loan' ? parseFloat(totalToReceive) || 0 : undefined,
+      interestAmount: modalType === 'loan' ? parseNum(interestAmount, 0) : undefined,
+      totalToReceive: modalType === 'loan' ? parseNum(totalToReceive, 0) : undefined,
       isInstallment: modalType === 'loan' && category === 'Emprestado' ? isInstallment : undefined,
       installmentsCount: modalType === 'loan' && category === 'Emprestado' && isInstallment ? parseInt(installmentsCount) || 0 : undefined,
       installmentMode: modalType === 'loan' && category === 'Emprestado' && isInstallment ? installmentMode : undefined,
@@ -2217,7 +2226,7 @@ React.useEffect(() => {
     if (editingId) {
       let updatedData = { ...transactionData };
       if (modalType === 'loan' && category === 'Recebimento' && personName) {
-        const meta = computeRepaymentInstallmentMeta(parseFloat(amount) || 0, editingId);
+        const meta = computeRepaymentInstallmentMeta(parseNum(amount, 0), editingId);
         updatedData = { ...updatedData, ...meta };
       }
       setTransactions(prev => prev.map(t => t.id === editingId ? { ...t, ...updatedData } : t));
@@ -2274,7 +2283,7 @@ React.useEffect(() => {
       if (targetDebt) {
         if (targetDebt.isCardInvoice && targetDebt.cardId && targetDebt.month) {
           const payId = `pay-${Date.now()}`;
-          const paidAmountNum = parseFloat(amount) || targetDebt.amount;
+          const paidAmountNum = parseNum(amount, targetDebt.amount);
           const newPayment: CardInvoicePayment = {
             id: payId,
             cardId: targetDebt.cardId,
@@ -6154,7 +6163,7 @@ React.useEffect(() => {
                         ) : (
                           <>
                             {(() => {
-                              const enteredVal = parseFloat(amount) || 0;
+                              const enteredVal = parseNum(amount, 0);
                               const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
                               const canUseMulti = !editingId && modalPersonLoans.length > 1 && activeSingle && enteredVal > activeSingle.pending + 0.01;
                               if (!canUseMulti) return null;
@@ -6288,7 +6297,7 @@ React.useEffect(() => {
                             </div>
 
                             {isMultiLoanMode ? (() => {
-                              const enteredVal = parseFloat(amount) || 0;
+                              const enteredVal = parseNum(amount, 0);
                               const totalSelectedPending = selectedLoanIds.reduce((sum, id) => {
                                 const g = modalPersonLoans.find(item => item.id === id);
                                 return sum + (g ? g.pending : 0);
@@ -6450,7 +6459,7 @@ React.useEffect(() => {
                     </p>
                   )}
                   {!editingId && modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && !isMultiLoanMode && (() => {
-                    const enteredVal = parseFloat(amount) || 0;
+                    const enteredVal = parseNum(amount, 0);
                     const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
                     if (!activeSingle || enteredVal <= activeSingle.pending + 0.01) return null;
                     return (
@@ -7376,7 +7385,7 @@ React.useEffect(() => {
                 {!isRecurringPurchase && cardPurchaseAmount && parseInt(cardPurchaseInstallments, 10) > 1 && (
                   <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-800 flex justify-between font-bold">
                     <span>Valor por parcela ({cardPurchaseInstallments}x):</span>
-                    <span>{formatCurrency((parseFloat(cardPurchaseAmount) || 0) / (parseInt(cardPurchaseInstallments, 10) || 1))}</span>
+                    <span>{formatCurrency(parseNum(cardPurchaseAmount, 0) / (parseInt(cardPurchaseInstallments, 10) || 1))}</span>
                   </div>
                 )}
 
@@ -7517,7 +7526,7 @@ React.useEffect(() => {
                   <div>
                     <p className="font-bold">Restituição de Limite</p>
                     <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed">
-                      Ao efetuar este pagamento de <strong>{formatCurrency(parseFloat(payInvoiceCustomAmount) || payInvoiceTotalAmount)}</strong>, o valor será devolvido automaticamente para o limite disponível do cartão <strong>{payInvoiceCard.name}</strong>. Ao quitar o total da fatura, o limite referente a compras de terceiros deste mês também é liberado por completo.
+                      Ao efetuar este pagamento de <strong>{formatCurrency(parseNum(payInvoiceCustomAmount, payInvoiceTotalAmount))}</strong>, o valor será devolvido automaticamente para o limite disponível do cartão <strong>{payInvoiceCard.name}</strong>. Ao quitar o total da fatura, o limite referente a compras de terceiros deste mês também é liberado por completo.
                     </p>
                   </div>
                 </div>
