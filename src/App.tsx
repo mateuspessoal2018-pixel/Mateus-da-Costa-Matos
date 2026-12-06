@@ -2039,6 +2039,20 @@ React.useEffect(() => {
     setCardInvoicePayments(prev => prev.filter(p => p.transactionId !== id));
   };
 
+  const confirmDeleteTransaction = (t: Transaction) => {
+    setConfirmModalState({
+      isOpen: true,
+      title: 'Excluir Transação',
+      message: `Tem certeza que deseja excluir "${t.description}"?`,
+      confirmText: 'Sim, Excluir',
+      variant: 'danger',
+      onConfirm: () => {
+        deleteTransaction(t.id);
+        setConfirmModalState(null);
+      }
+    });
+  };
+
   const toggleTransactionReturned = (id: string) => {
     setTransactions(prev => prev.map(t => t.id === id ? { ...t, isReturned: !t.isReturned } : t));
   };
@@ -3032,7 +3046,7 @@ React.useEffect(() => {
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button 
-                              onClick={() => deleteTransaction(t.id)}
+                              onClick={() => confirmDeleteTransaction(t)}
                               className="p-1.5 hover:bg-rose-50 rounded-lg text-slate-400 hover:text-rose-600 transition-colors"
                               title="Excluir"
                             >
@@ -4899,7 +4913,7 @@ React.useEffect(() => {
                                       <Pencil className="w-3.5 h-3.5" />
                                     </button>
                                     <button 
-                                      onClick={() => deleteTransaction(t.id)}
+                                      onClick={() => confirmDeleteTransaction(t)}
                                       className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -5121,7 +5135,7 @@ React.useEffect(() => {
                                       <Pencil className="w-3.5 h-3.5" />
                                     </button>
                                     <button 
-                                      onClick={() => deleteTransaction(t.id)}
+                                      onClick={() => confirmDeleteTransaction(t)}
                                       className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
