@@ -1796,6 +1796,13 @@ React.useEffect(() => {
     setHistoryPage(1);
   }, [filterSearch, filterType, filterCategory, filterDate]);
 
+  // Rola para o topo sempre que a tela principal muda, para que a posição
+  // de rolagem de uma tela (ex: Controle Empréstimo) não "vaze" para a
+  // próxima (ex: Saldo Diário) — cada tela sempre abre do início.
+  React.useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeView]);
+
   const historyTotalPages = Math.max(1, Math.ceil(filteredTransactions.length / HISTORY_PAGE_SIZE));
 
   const paginatedTransactions = useMemo(() => {
