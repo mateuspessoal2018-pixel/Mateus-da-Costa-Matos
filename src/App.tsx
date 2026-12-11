@@ -2508,14 +2508,14 @@ React.useEffect(() => {
                   <AlertCircle className="w-5 h-5" />
                   Dívidas
                 </button>
-                <button 
+                <button
                   onClick={() => { setActiveView('coop'); setIsSidebarOpen(false); setSelectedPerson(null); }}
                   className={cn(
-                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium",
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium whitespace-nowrap",
                     activeView === 'coop' ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-50"
                   )}
                 >
-                  <Clock className="w-5 h-5" />
+                  <Clock className="w-5 h-5 shrink-0" />
                   Movimentação Temporária
                 </button>
                 <button 
@@ -2837,16 +2837,16 @@ React.useEffect(() => {
                     setIsCardPurchaseModalOpen(true);
                   }
                 }}
-                className="flex flex-col items-center justify-center gap-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 p-6 rounded-2xl transition-all border border-indigo-100 group"
+                className="col-span-2 sm:col-span-1 flex flex-col items-center justify-center gap-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 p-6 rounded-2xl transition-all border border-indigo-100 group"
               >
                 <CreditCardIcon className="w-8 h-8 group-hover:scale-110 transition-transform text-indigo-600" />
                 <span className="font-semibold text-sm">Compras Cartão</span>
               </button>
 
-              {/* Saldo Diário Button - Spans 2 columns on small screens and up */}
-              <button 
+              {/* Saldo Diário Button - sempre em sua própria linha, ocupando toda a largura do grid */}
+              <button
                 onClick={() => { setActiveView('dailyBalance'); setSelectedPerson(null); }}
-                className="col-span-2 sm:col-span-2 flex items-center justify-center gap-4 bg-slate-900 hover:bg-slate-800 text-white p-6 rounded-2xl transition-all border border-slate-800 group shadow-xl shadow-slate-200"
+                className="col-span-2 sm:col-span-4 flex items-center justify-center gap-4 bg-slate-900 hover:bg-slate-800 text-white p-6 rounded-2xl transition-all border border-slate-800 group shadow-xl shadow-slate-200"
               >
                 <div className="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform">
                   <DollarSign className="w-6 h-6 text-white" />
