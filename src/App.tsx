@@ -2119,7 +2119,7 @@ React.useEffect(() => {
   const handleAddTransaction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modalType || !amount) return;
-    if (!editingId && modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0) {
+    if (modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0) {
       return;
     }
 
@@ -2223,7 +2223,54 @@ React.useEffect(() => {
       };
     };
 
-    if (editingId) {
+    if (editingId && modalType === 'loan' && category === 'Recebimento' && personName && isMultiLoanMode && multiLoanAllocations.length > 0) {
+      // Editando um recebimento e dividindo entre vários empréstimos:
+      // a transação original é reaproveitada para a primeira alocação
+      // (mantém o id e a posição no histórico) e as demais viram
+      // novas transações.
+      const allocationsToSave = multiLoanAllocations.filter(a => a.allocated > 0.001);
+      if (allocationsToSave.length > 0) {
+        const [firstAlloc, ...restAllocs] = allocationsToSave;
+        setTransactions(prev => {
+          let next = prev.map(t => {
+            if (t.id !== editingId) return t;
+            const meta = computeRepaymentInstallmentMeta(
+              firstAlloc.allocated,
+              editingId,
+              firstAlloc.group.id,
+              allocationsToSave.length === 1
+            );
+            return {
+              ...t,
+              ...transactionData,
+              amount: firstAlloc.allocated,
+              loanId: meta.loanId,
+              installmentNumber: meta.installmentNumber,
+              installmentsCovered: meta.installmentsCovered,
+            };
+          });
+          restAllocs.forEach((alloc) => {
+            const meta = computeRepaymentInstallmentMeta(
+              alloc.allocated,
+              editingId,
+              alloc.group.id,
+              false
+            );
+            const splitTx: Transaction = {
+              id: crypto.randomUUID(),
+              type: modalType,
+              ...transactionData,
+              amount: alloc.allocated,
+              loanId: meta.loanId,
+              installmentNumber: meta.installmentNumber,
+              installmentsCovered: meta.installmentsCovered,
+            } as Transaction;
+            next = insertTransactionSorted(next, splitTx);
+          });
+          return next;
+        });
+      }
+    } else if (editingId) {
       let updatedData = { ...transactionData };
       if (modalType === 'loan' && category === 'Recebimento' && personName) {
         const meta = computeRepaymentInstallmentMeta(parseNum(amount, 0), editingId);
@@ -6165,7 +6212,7 @@ React.useEffect(() => {
                             {(() => {
                               const enteredVal = parseNum(amount, 0);
                               const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
-                              const canUseMulti = !editingId && modalPersonLoans.length > 1 && activeSingle && enteredVal > activeSingle.pending + 0.01;
+                              const canUseMulti = modalPersonLoans.length > 1 && activeSingle && enteredVal > activeSingle.pending + 0.01;
                               if (!canUseMulti) return null;
                               return (
                                 <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
@@ -6458,7 +6505,7 @@ React.useEffect(() => {
                       * Este lançamento registra apenas o lucro do juros. O saldo devedor principal da pessoa não será reduzido.
                     </p>
                   )}
-                  {!editingId && modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && !isMultiLoanMode && (() => {
+                  {modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && !isMultiLoanMode && (() => {
                     const enteredVal = parseNum(amount, 0);
                     const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
                     if (!activeSingle || enteredVal <= activeSingle.pending + 0.01) return null;
@@ -6477,18 +6524,6 @@ React.useEffect(() => {
                         >
                           Abater em mais empréstimos
                         </button>
-                      </div>
-                    );
-                  })()}
-                  {!!editingId && modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && (() => {
-                    const enteredVal = parseNum(amount, 0);
-                    const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
-                    if (!activeSingle || enteredVal <= activeSingle.pending + 0.01) return null;
-                    return (
-                      <div className="mt-1.5 p-2 rounded-xl bg-indigo-50 border border-indigo-200">
-                        <span className="text-[11px] font-medium text-indigo-800">
-                          Valor excede o empréstimo selecionado ({formatCurrency(activeSingle.pending)}). Para direcionar este recebimento a outro empréstimo, escolha-o na lista "Empréstimos de {personName.trim()}" acima.
-                        </span>
                       </div>
                     );
                   })()}
@@ -6619,7 +6654,7 @@ React.useEffect(() => {
 
                 <button 
                   type="submit"
-                  disabled={!editingId && modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0}
+                  disabled={modalType === 'loan' && category === 'Recebimento' && isMultiLoanMode && selectedLoanIds.length === 0}
                   className={cn(
                     "w-full py-4 rounded-2xl font-bold text-white shadow-lg transition-all active:scale-[0.98] mt-4 disabled:opacity-50 disabled:cursor-not-allowed",
                     modalType === 'earning' ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-200" :
