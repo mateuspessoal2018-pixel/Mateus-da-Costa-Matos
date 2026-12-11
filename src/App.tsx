@@ -6480,6 +6480,18 @@ React.useEffect(() => {
                       </div>
                     );
                   })()}
+                  {!!editingId && modalType === 'loan' && category === 'Recebimento' && modalPersonLoans.length > 1 && (() => {
+                    const enteredVal = parseNum(amount, 0);
+                    const activeSingle = modalPersonLoans.find(g => g.id === selectedLoanId) || modalPersonLoans[0];
+                    if (!activeSingle || enteredVal <= activeSingle.pending + 0.01) return null;
+                    return (
+                      <div className="mt-1.5 p-2 rounded-xl bg-indigo-50 border border-indigo-200">
+                        <span className="text-[11px] font-medium text-indigo-800">
+                          Valor excede o empréstimo selecionado ({formatCurrency(activeSingle.pending)}). Para direcionar este recebimento a outro empréstimo, escolha-o na lista "Empréstimos de {personName.trim()}" acima.
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Interest and Total - Only for Loan (Emprestado) */}
