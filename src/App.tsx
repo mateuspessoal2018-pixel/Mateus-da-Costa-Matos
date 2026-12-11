@@ -1468,7 +1468,7 @@ React.useEffect(() => {
 
   React.useEffect(() => {
     if (!isMultiLoanMode) return;
-    if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento' || editingId || modalPersonLoans.length <= 1) {
+    if (!isModalOpen || modalType !== 'loan' || category !== 'Recebimento' || modalPersonLoans.length <= 1) {
       setIsMultiLoanMode(false);
       setSelectedLoanIds([]);
       return;
